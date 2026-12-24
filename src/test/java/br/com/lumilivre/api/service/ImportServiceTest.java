@@ -97,6 +97,9 @@ class ImportServiceTest {
     @Mock
     private BookService bookService;
 
+    @Mock
+    private ReaderService readerService;
+
     @Captor
     private ArgumentCaptor<List<Reader>> readersCaptor;
 
@@ -316,6 +319,7 @@ class ImportServiceTest {
                 messages,
                 settingsService,
                 bookService,
+                readerService,
                 Validation.buildDefaultValidatorFactory().getValidator());
     }
 

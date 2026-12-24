@@ -4,6 +4,7 @@ import static br.com.lumilivre.api.utils.TextUtils.blankToNull;
 import static br.com.lumilivre.api.utils.TextUtils.stateCode;
 
 import java.io.InputStream;
+import java.lang.annotation.Annotation;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
@@ -14,6 +15,8 @@ import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import br.com.lumilivre.api.dto.book.BookCopyRequest;
+import br.com.lumilivre.api.dto.book.BookRequest;
 import br.com.lumilivre.api.dto.reader.ReaderRequest;
 import br.com.lumilivre.api.enums.AgeRating;
 import br.com.lumilivre.api.enums.BookCopyStatus;
@@ -26,13 +29,18 @@ import br.com.lumilivre.api.model.*;
 import br.com.lumilivre.api.repository.*;
 import br.com.lumilivre.api.config.MessageResolver;
 import br.com.lumilivre.api.utils.ExcelUtils;
+import jakarta.persistence.Column;
+import jakarta.validation.ConstraintViolation;
 import jakarta.validation.Validator;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 import org.apache.poi.ss.usermodel.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.util.ReflectionUtils;
 import org.springframework.web.multipart.MultipartFile;
 
 @Service
@@ -56,6 +64,7 @@ public class ImportService {
     private final MessageResolver messages;
     private final SettingsService settingsService;
     private final BookService bookService;
+    private final ReaderService readerService;
     private final Validator validator;
 
     public ImportService(
@@ -71,6 +80,7 @@ public class ImportService {
             MessageResolver messages,
             SettingsService settingsService,
             BookService bookService,
+            ReaderService readerService,
             Validator validator) {
         this.leitorRepository = leitorRepository;
         this.usuarioRepository = usuarioRepository;
@@ -84,6 +94,7 @@ public class ImportService {
         this.messages = messages;
         this.settingsService = settingsService;
         this.bookService = bookService;
+        this.readerService = readerService;
         this.validator = validator;
     }
 
@@ -164,15 +175,15 @@ public class ImportService {
                 leitor.setAppUser(usuario);
             }
 
-            chaves.reservar(
+            chaves.reservar(celulas.linha(),
                     new Chave("import.error.registration.duplicate-in-sheet", matricula, matricula),
                     new Chave("import.error.cpf.duplicate-in-sheet", leitor.getCpf(), leitor.getCpf()),
                     new Chave("import.error.email.duplicate-in-sheet", email, leitor.getEmail()));
             return leitor;
         });
 
-        return salvarEmLotes(leitoresParaSalvar, leitorRepository, ImportService::semIdentidade, () -> { },
-                "import.entity.readers", logErros, locale);
+        return salvarEmLotes(leitoresParaSalvar, leitorRepository, ImportService::semIdentidade,
+                readerService::limparCaches, "import.entity.readers", logErros, locale);
     }
 
     private static void semIdentidade(Reader leitor) {
@@ -190,26 +201,26 @@ public class ImportService {
     private Reader criarLeitor(Celulas celulas, Map<Integer, Course> courses, Map<Integer, StudyShift> studyShifts,
             Map<Integer, AcademicModule> academicModules, LibraryType libraryType) {
         Reader leitor = new Reader();
-        leitor.setRegistrationNumber(celulas.texto("matricula"));
-        leitor.setFullName(celulas.texto("nome_completo"));
-        leitor.setCpf(comoNoFormulario("cpf", celulas.digitos("cpf")));
-        leitor.setPhoneNumber(celulas.digitos("celular"));
-        leitor.setEmail(comoNoFormulario("email", blankToNull(celulas.texto("email"))));
+        leitor.setRegistrationNumber(
+                cabeNaColuna(Reader.class, "registrationNumber", "matricula", celulas.texto("matricula")));
+        leitor.setFullName(doLeitor("fullName", "nome_completo", celulas.texto("nome_completo")));
+        leitor.setCpf(doLeitor("cpf", "cpf", celulas.digitos("cpf")));
+        leitor.setPhoneNumber(doLeitor("phoneNumber", "celular", celulas.digitos("celular")));
+        leitor.setEmail(doLeitor("email", "email", celulas.opcional("email")));
         leitor.setBirthDate(celulas.data("data_nascimento"));
 
-        leitor.setPostalCode(comoNoFormulario("postalCode", celulas.digitos("cep")));
-        leitor.setStreet(blankToNull(celulas.texto("logradouro")));
-        leitor.setDistrict(blankToNull(celulas.texto("bairro")));
-        leitor.setCity(blankToNull(celulas.texto("localidade")));
+        leitor.setPostalCode(doLeitor("postalCode", "cep", celulas.digitos("cep")));
+        leitor.setStreet(doLeitor("street", "logradouro", celulas.opcional("logradouro")));
+        leitor.setDistrict(doLeitor("district", "bairro", celulas.opcional("bairro")));
+        leitor.setCity(doLeitor("city", "localidade", celulas.opcional("localidade")));
         leitor.setStateCode(stateCode(celulas.texto("uf")));
         leitor.setStreetNumber(celulas.inteiro("numero_casa"));
-        leitor.setAddressComplement(blankToNull(celulas.texto("complemento")));
+        leitor.setAddressComplement(
+                doLeitor("addressComplement", "complemento", celulas.opcional("complemento")));
 
-        if (celulas.temColuna("reader_category")) {
-            leitor.setReaderCategory(blankToNull(celulas.texto("reader_category")));
-        } else if (celulas.temColuna("categoria")) {
-            leitor.setReaderCategory(blankToNull(celulas.texto("categoria")));
-        }
+        Stream.of("reader_category", "categoria").filter(celulas::temColuna).findFirst()
+                .ifPresent(coluna -> leitor.setReaderCategory(
+                        doLeitor("readerCategory", coluna, celulas.opcional(coluna))));
 
         Integer cursoId = celulas.inteiro("curso_id");
         Integer turnoId = celulas.inteiro("turno_id");
@@ -232,13 +243,46 @@ public class ImportService {
         return cadastrados.get(id);
     }
 
-    /** Confere o valor com a restrição que o formulário declara no campo, e recusa com a mensagem dela. */
-    private String comoNoFormulario(String campo, String valor) {
-        validator.validateValue(ReaderRequest.class, campo, valor).stream().findFirst().ifPresent(violacao -> {
+    private String doLeitor(String campo, String coluna, String valor) {
+        return comoNoFormulario(ReaderRequest.class, campo, coluna, valor);
+    }
+
+    /**
+     * Confere o valor com as restrições que o formulário declara no campo. A falta e o tamanho
+     * dizem a coluna da planilha; as outras restrições recusam com a mensagem do formulário.
+     */
+    private <F> String comoNoFormulario(Class<F> formulario, String campo, String coluna, String valor) {
+        Set<ConstraintViolation<F>> violacoes = validator.validateValue(formulario, campo, valor);
+        // Um texto vazio também é curto demais: a falta é o motivo que ajuda.
+        if (violacoes.stream().anyMatch(violacao -> restricao(violacao) instanceof NotBlank)) {
+            throw BusinessRuleException.ofKey("import.error.value.required", coluna);
+        }
+        violacoes.stream().findFirst().ifPresent(violacao -> {
+            if (restricao(violacao) instanceof Size tamanho) {
+                throw foraDoTamanho(coluna, tamanho.min(), tamanho.max());
+            }
             String chave = violacao.getMessageTemplate().replaceAll("[{}]", "");
             throw BusinessRuleException.ofKey(chave, valor);
         });
         return valor;
+    }
+
+    private static Annotation restricao(ConstraintViolation<?> violacao) {
+        return violacao.getConstraintDescriptor().getAnnotation();
+    }
+
+    /** Para o campo sem tamanho no formulário: o limite é o que a entidade declara para o banco. */
+    private static String cabeNaColuna(Class<?> entidade, String atributo, String coluna, String valor) {
+        int limite = Objects.requireNonNull(ReflectionUtils.findField(entidade, atributo))
+                .getAnnotation(Column.class).length();
+        if (valor != null && valor.codePointCount(0, valor.length()) > limite) {
+            throw foraDoTamanho(coluna, 0, limite);
+        }
+        return valor;
+    }
+
+    private static BusinessRuleException foraDoTamanho(String coluna, int minimo, int maximo) {
+        return BusinessRuleException.ofKey("import.error.value.length", coluna, minimo, maximo);
     }
 
     // ===================== IMPORTAÇÃO DE LIVROS =====================
@@ -246,13 +290,13 @@ public class ImportService {
     protected String importarLivros(MultipartFile file, Locale locale) throws Exception {
         List<ErroImportacao> logErros = new ArrayList<>();
         List<Linha<Book>> livrosParaSalvar = lerLinhas(file, logErros, (celulas, chaves) -> {
-            String isbn = blankToNull(celulas.texto("isbn"));
+            String isbn = celulas.opcional("isbn");
             if (isbn != null && livroRepository.existsByIsbn(isbn)) {
                 throw BusinessRuleException.ofKey("import.error.isbn.already-exists", isbn);
             }
 
             Book livro = criarLivro(celulas, isbn);
-            chaves.reservar(new Chave("import.error.isbn.duplicate-in-sheet", isbn, isbn));
+            chaves.reservar(celulas.linha(), new Chave("import.error.isbn.duplicate-in-sheet", isbn, isbn));
             return livro;
         });
 
@@ -267,16 +311,18 @@ public class ImportService {
 
     private Book criarLivro(Celulas celulas, String isbn) {
         Book livro = new Book();
-        livro.setIsbn(isbn);
-        livro.setTitle(celulas.texto("nome"));
-        livro.setAuthor(blankToNull(celulas.texto("autor")));
-        livro.setPublisher(celulas.texto("editora"));
+        livro.setIsbn(comoNoFormulario(BookRequest.class, "isbn", "isbn", isbn));
+        livro.setTitle(comoNoFormulario(BookRequest.class, "title", "nome", celulas.texto("nome")));
+        livro.setAuthor(cabeNaColuna(Book.class, "author", "autor", celulas.opcional("autor")));
+        livro.setPublisher(cabeNaColuna(Book.class, "publisher", "editora",
+                comoNoFormulario(BookRequest.class, "publisher", "editora", celulas.texto("editora"))));
         livro.setPublicationDate(celulas.data("data_lancamento"));
-        livro.setPageCount(celulas.inteiro("numero_paginas"));
-        livro.setEdition(blankToNull(celulas.texto("edicao")));
+        BookService.validarDataLancamento(livro.getPublicationDate());
+        livro.setPageCount(celulas.positivo("numero_paginas"));
+        livro.setEdition(cabeNaColuna(Book.class, "edition", "edicao", celulas.opcional("edicao")));
         livro.setVolume(celulas.inteiro("volume"));
-        livro.setSynopsis(blankToNull(celulas.texto("sinopse")));
-        livro.setCoverUrl(blankToNull(celulas.texto("imagem")));
+        livro.setSynopsis(celulas.opcional("sinopse"));
+        livro.setCoverUrl(cabeNaColuna(Book.class, "coverUrl", "imagem", celulas.opcional("imagem")));
         livro.setAgeRating(celulas.opcao("classificacao_etaria", AgeRating.class, AgeRating.GENERAL));
         livro.setCoverType(celulas.opcao("tipo_capa", CoverType.class, CoverType.PAPERBACK));
 
@@ -306,7 +352,8 @@ public class ImportService {
             }
 
             BookCopy exemplar = criarExemplar(celulas, tombo);
-            chaves.reservar(new Chave("import.error.copy-code.duplicate-in-sheet", tombo, tombo));
+            chaves.reservar(celulas.linha(),
+                    new Chave("import.error.copy-code.duplicate-in-sheet", tombo, tombo));
             return exemplar;
         });
 
@@ -331,8 +378,10 @@ public class ImportService {
                 .orElseThrow(() -> BusinessRuleException.ofKey("import.error.book.not-found", livroId));
 
         BookCopy exemplar = new BookCopy();
-        exemplar.setCopyCode(tombo);
-        exemplar.setShelfLocation(celulas.texto("localizacao_fisica"));
+        exemplar.setCopyCode(cabeNaColuna(BookCopy.class, "copyCode", "tombo", tombo));
+        exemplar.setShelfLocation(cabeNaColuna(BookCopy.class, "shelfLocation", "localizacao_fisica",
+                comoNoFormulario(BookCopyRequest.class, "physicalLocation", "localizacao_fisica",
+                        celulas.texto("localizacao_fisica"))));
         exemplar.setStatus(celulas.opcao("status_livro", BookCopyStatus.class, BookCopyStatus.AVAILABLE));
         exemplar.setBook(livro);
 
@@ -358,6 +407,8 @@ public class ImportService {
 
                 try {
                     aceitas.add(new Linha<>(linhaNum, leitura.apply(new Celulas(row, headerMap), chaves)));
+                } catch (LinhaRepetida e) {
+                    erros.add(new ErroImportacao(linhaNum, e.primeira, false, e.chave.repetida(), e.chave.exibido()));
                 } catch (BusinessRuleException e) {
                     erros.add(new ErroImportacao(linhaNum, e.getMessageKey(), e.getMessageArgs()));
                 } catch (Exception e) {
@@ -376,6 +427,7 @@ public class ImportService {
     private <T> String salvarEmLotes(List<Linha<T>> lista, JpaRepository<T, ?> repository, Consumer<T> semIdentidade,
             Runnable aposSalvar, String entityKey, List<ErroImportacao> erros, Locale locale) {
         int salvos = 0;
+        Set<Integer> naoSalvas = new HashSet<>();
         for (int i = 0; i < lista.size(); i += BATCH_SIZE) {
             int fim = Math.min(i + BATCH_SIZE, lista.size());
             List<Linha<T>> lote = lista.subList(i, fim);
@@ -387,6 +439,8 @@ public class ImportService {
                 for (Linha<T> linha : lote) {
                     if (salvarLinha(linha, repository, semIdentidade, entityKey, erros)) {
                         salvos++;
+                    } else {
+                        naoSalvas.add(linha.numero());
                     }
                 }
             }
@@ -394,6 +448,7 @@ public class ImportService {
         if (salvos > 0) {
             aposSalvar.run();
         }
+        erros.replaceAll(erro -> naoSalvas.contains(erro.primeira()) ? erro.semNenhumaSalva() : erro);
         return gerarResumo(entityKey, salvos, erros, locale);
     }
 
@@ -461,21 +516,34 @@ public class ImportService {
      */
     private static final class ChavesReservadas {
 
-        private final Set<Map.Entry<String, String>> reservadas = new HashSet<>();
+        private final Map<Map.Entry<String, String>, Integer> reservadas = new HashMap<>();
 
-        void reservar(Chave... daLinha) {
+        void reservar(int linha, Chave... daLinha) {
             List<Map.Entry<String, String>> novas = new ArrayList<>();
             for (Chave chave : daLinha) {
                 if (chave.valor() == null) {
                     continue;
                 }
                 Map.Entry<String, String> nova = Map.entry(chave.repetida(), chave.valor());
-                if (reservadas.contains(nova)) {
-                    throw BusinessRuleException.ofKey(chave.repetida(), chave.exibido());
+                if (reservadas.containsKey(nova)) {
+                    throw new LinhaRepetida(chave, reservadas.get(nova));
                 }
                 novas.add(nova);
             }
-            reservadas.addAll(novas);
+            novas.forEach(nova -> reservadas.put(nova, linha));
+        }
+    }
+
+    /** Guarda a linha que ficou com a chave, que ainda pode ser recusada ao gravar. */
+    private static final class LinhaRepetida extends RuntimeException {
+
+        private final transient Chave chave;
+        private final int primeira;
+
+        LinhaRepetida(Chave chave, int primeira) {
+            super(chave.repetida());
+            this.chave = chave;
+            this.primeira = primeira;
         }
     }
 
@@ -486,9 +554,21 @@ public class ImportService {
             return colunas.containsKey(coluna);
         }
 
+        int linha() {
+            return row.getRowNum() + 1;
+        }
+
+        String opcional(String coluna) {
+            return blankToNull(texto(coluna));
+        }
+
         String texto(String coluna) {
             Cell cell = celula(coluna);
-            return switch (tipo(cell)) {
+            if (temData(cell)) {
+                // Fora de uma coluna de data, sairia o número de dias que a planilha guarda.
+                throw invalido(coluna, cell.getLocalDateTimeCellValue().toLocalDate());
+            }
+            return switch (ExcelUtils.contentType(cell)) {
                 case NUMERIC -> BigDecimal.valueOf(cell.getNumericCellValue()).stripTrailingZeros().toPlainString();
                 case ERROR -> throw invalido(coluna, FormulaError.forInt(cell.getErrorCellValue()).getString());
                 default -> ExcelUtils.getString(cell).trim();
@@ -516,18 +596,24 @@ public class ImportService {
             }
         }
 
+        /** O zero e os negativos passam no formulário e são recusados pelo banco. */
+        Integer positivo(String coluna) {
+            Integer valor = inteiro(coluna);
+            if (valor != null && valor <= 0) {
+                throw invalido(coluna, valor);
+            }
+            return valor;
+        }
+
         LocalDate data(String coluna) {
+            Cell cell = celula(coluna);
+            if (temData(cell)) {
+                return cell.getLocalDateTimeCellValue().toLocalDate();
+            }
+            // Um número sem formato de data, como um ano sozinho, é recusado aqui como texto.
             String valor = texto(coluna);
             if (valor.isEmpty()) {
                 return null;
-            }
-            Cell cell = celula(coluna);
-            if (tipo(cell) == CellType.NUMERIC) {
-                // Um número sem formato de data, como um ano sozinho, viraria um dia de 1905.
-                if (!DateUtil.isCellDateFormatted(cell)) {
-                    throw invalido(coluna, valor);
-                }
-                return cell.getLocalDateTimeCellValue().toLocalDate();
             }
             try {
                 return LocalDate.parse(valor, DATA);
@@ -555,21 +641,32 @@ public class ImportService {
             return row.getCell(colunas.get(coluna));
         }
 
-        private static CellType tipo(Cell cell) {
-            if (cell == null) {
-                return CellType.BLANK;
-            }
-            return cell.getCellType() == CellType.FORMULA ? cell.getCachedFormulaResultType() : cell.getCellType();
+        private static boolean temData(Cell cell) {
+            return ExcelUtils.contentType(cell) == CellType.NUMERIC && DateUtil.isCellDateFormatted(cell);
         }
 
-        private static BusinessRuleException invalido(String coluna, String valor) {
+        private static BusinessRuleException invalido(String coluna, Object valor) {
             return BusinessRuleException.ofKey("import.error.value.invalid", coluna, valor);
         }
     }
 
-    private record ErroImportacao(int linha, String messageKey, Object... args) {
+    /** {@code primeira} é a linha de que esta repete a chave, quando o erro é esse. */
+    private record ErroImportacao(int linha, Integer primeira, boolean nenhumaSalva, String messageKey,
+            Object... args) {
+
+        ErroImportacao(int linha, String messageKey, Object... args) {
+            this(linha, null, false, messageKey, args);
+        }
+
+        ErroImportacao semNenhumaSalva() {
+            return new ErroImportacao(linha, primeira, true, messageKey, args);
+        }
+
         String toLocalizedString(MessageResolver resolver, Locale locale) {
             String body = resolver.resolve(messageKey, locale, args);
+            if (nenhumaSalva) {
+                body = resolver.resolve("import.error.first-row-not-saved", locale, body, primeira);
+            }
             return linha > 0 ? resolver.resolve("import.error.line", locale, linha, body) : body;
         }
     }

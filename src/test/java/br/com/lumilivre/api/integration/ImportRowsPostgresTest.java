@@ -19,6 +19,8 @@ import java.util.Optional;
 import java.util.UUID;
 
 import org.apache.poi.ss.usermodel.Cell;
+import org.apache.poi.ss.usermodel.CellStyle;
+import org.apache.poi.ss.usermodel.FormulaError;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
@@ -27,6 +29,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -45,6 +48,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 
 import br.com.lumilivre.api.dto.book.BookCardResponse;
 import br.com.lumilivre.api.dto.book.BookRequest;
+import br.com.lumilivre.api.dto.reader.ReaderRequest;
 import br.com.lumilivre.api.enums.AgeRating;
 import br.com.lumilivre.api.enums.CoverType;
 import br.com.lumilivre.api.enums.LibraryType;
@@ -54,6 +58,7 @@ import br.com.lumilivre.api.repository.BookRepository;
 import br.com.lumilivre.api.repository.ReaderRepository;
 import br.com.lumilivre.api.service.BookService;
 import br.com.lumilivre.api.service.ImportService;
+import br.com.lumilivre.api.service.ReaderService;
 import br.com.lumilivre.api.service.SettingsService;
 import br.com.lumilivre.api.service.infra.EmailService;
 import br.com.lumilivre.api.service.infra.bookmetadata.BookMetadataChain;
@@ -95,7 +100,7 @@ class ImportRowsPostgresTest {
     private static final String XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     private static final String[] READER_HEADER = {"matricula", "nome_completo", "cpf", "celular", "email",
             "data_nascimento", "cep", "logradouro", "bairro", "localidade", "uf", "numero_casa", "complemento",
-            "curso_id", "turno_id", "modulo_id"};
+            "curso_id", "turno_id", "modulo_id", "categoria"};
     private static final String[] BOOK_HEADER = {"isbn", "nome", "autor", "editora", "data_lancamento",
             "numero_paginas", "edicao", "volume", "sinopse", "imagem", "classificacao_etaria", "tipo_capa",
             "cdd_codigo"};
@@ -103,6 +108,7 @@ class ImportRowsPostgresTest {
 
     @Autowired private ImportService importService;
     @Autowired private BookService bookService;
+    @Autowired private ReaderService readerService;
     @Autowired private ReaderRepository readerRepository;
     @Autowired private BookRepository bookRepository;
     @Autowired private CacheManager cacheManager;
@@ -290,7 +296,195 @@ class ImportRowsPostgresTest {
                 .containsExactly(tuple("9780000000001", 3));
     }
 
+    // ---- resultado das fórmulas -------------------------------------------------------------
+
+    /** A coluna de texto guarda o mesmo que guarda para a célula de sim ou não. */
+    @ParameterizedTest
+    @ValueSource(strings = {"pt-BR", "en-US"})
+    void aYesOrNoFormulaInATextColumnIsReadLikeTheCell(String language) throws Exception {
+        String summary = importService.importar("leitor", sheet(READER_HEADER,
+                reader("10001", "nome_completo", "=?true"),
+                reader("10002", "nome_completo", "?true")), Locale.forLanguageTag(language));
+
+        assertThat(readerRepository.findAll()).extracting(Reader::getFullName).containsExactly("true", "true");
+        assertThat(summary).doesNotContain("2: ").doesNotContain("3: ");
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "pt-BR, numero_paginas, Linha 2: Valor inválido na coluna numero_paginas: true",
+            "pt-BR, data_lancamento, Linha 2: Valor inválido na coluna data_lancamento: true",
+            "pt-BR, tipo_capa, Linha 2: Valor inválido na coluna tipo_capa: true",
+            "en-US, numero_paginas, Row 2: Invalid value in column numero_paginas: true",
+            "en-US, data_lancamento, Row 2: Invalid value in column data_lancamento: true",
+            "en-US, tipo_capa, Row 2: Invalid value in column tipo_capa: true"})
+    void aYesOrNoFormulaIsRefusedWhereItMeansNothing(String language, String column, String reason) throws Exception {
+        String summary = importService.importar("livro",
+                sheet(BOOK_HEADER, book("Refused", column, "=?true"), book("Accepted")),
+                Locale.forLanguageTag(language));
+
+        assertThat(bookRepository.findAll()).extracting(Book::getTitle).containsExactly("Accepted");
+        assertThat(summary).contains(reason);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"autor", "numero_paginas", "data_lancamento", "tipo_capa"})
+    void aFormulaWithAnErrorRefusesItsRow(String column) throws Exception {
+        String summary = books(book("Refused", column, "=!"), book("Accepted"));
+
+        assertThat(bookRepository.findAll()).extracting(Book::getTitle).containsExactly("Accepted");
+        assertThat(summary).contains("Row 2: Invalid value in column " + column + ": #DIV/0!");
+    }
+
+    @Test
+    void aFormulaWithAnEmptyTextIsAnEmptyCell() throws Exception {
+        books(book("Empty", "autor", "=", "numero_paginas", "=", "data_lancamento", "=", "tipo_capa", "="));
+
+        assertThat(bookRepository.findAll())
+                .extracting(Book::getAuthor, Book::getPageCount, Book::getPublicationDate, Book::getCoverType)
+                .containsExactly(tuple(null, null, null, CoverType.PAPERBACK));
+    }
+
+    /** Fora da coluna de data, ela seria gravada como o número de dias que a planilha guarda. */
+    @ParameterizedTest
+    @CsvSource({
+            "autor, =@2001-01-05", "numero_paginas, =@2001-01-05", "tipo_capa, =@2001-01-05",
+            "autor, @2001-01-05", "numero_paginas, @2001-01-05", "tipo_capa, @2001-01-05"})
+    void aDateOutsideADateColumnRefusesItsRow(String column, String value) throws Exception {
+        String summary = books(book("Refused", column, value), book("Accepted"));
+
+        assertThat(bookRepository.findAll()).extracting(Book::getTitle).containsExactly("Accepted");
+        assertThat(summary).contains("Row 2: Invalid value in column " + column + ": Jan 5, 2001");
+    }
+
+    @Test
+    void aDateCalculatedByAFormulaIsStored() throws Exception {
+        books(book("Calculated", "data_lancamento", "=@2001-01-05"));
+
+        assertThat(bookRepository.findAll()).extracting(Book::getPublicationDate)
+                .containsExactly(LocalDate.of(2001, 1, 5));
+    }
+
+    // ---- as regras do formulário ---------------------------------------------------------------
+
+    @ParameterizedTest
+    @CsvSource({"leitor, nome_completo", "livro, nome", "livro, editora", "exemplar, localizacao_fisica"})
+    void aBlankRequiredTextRefusesItsRow(String type, String column) throws Exception {
+        String summary = importRows(type, headerOf(type), rowOf(type, column, " "), rowOf(type));
+
+        assertThat(count(type)).isEqualTo(1);
+        assertThat(summary).contains("Row 2: The column " + column + " is required.").doesNotContain("Row 3: ");
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "pt-BR, Linha 2: A coluna nome é obrigatória.",
+            "en-US, Row 2: The column nome is required.",
+            "es, Fila 2: La columna nome es obligatoria.",
+            "hi, पंक्ति 2: कॉलम nome आवश्यक है।",
+            "zh, 第 2 行：列 nome 为必填项。"})
+    void theMissingColumnIsNamedInTheLanguage(String language, String reason) throws Exception {
+        String summary = importService.importar("livro", sheet(BOOK_HEADER, book("")), Locale.forLanguageTag(language));
+
+        assertThat(summary).contains(reason);
+    }
+
+    /** O tamanho da coluna entra, um a mais é recusado na leitura, e a linha recusada não reserva a chave. */
+    @ParameterizedTest
+    @CsvSource({
+            "leitor, matricula, registration_number, 20",
+            "leitor, nome_completo, full_name, 110",
+            "leitor, celular, phone_number, 20",
+            "leitor, logradouro, street, 255",
+            "leitor, bairro, district, 55",
+            "leitor, localidade, city, 55",
+            "leitor, complemento, address_complement, 55",
+            "leitor, categoria, reader_category, 80",
+            "livro, isbn, isbn, 20",
+            "livro, nome, title, 255",
+            "livro, autor, author, 255",
+            "livro, editora, publisher, 120",
+            "livro, edicao, edition, 55",
+            "livro, imagem, cover_url, 1024",
+            "exemplar, tombo, copy_code, 20",
+            "exemplar, localizacao_fisica, shelf_location, 255"})
+    void aTextFitsItsColumnOrRefusesItsRow(String type, String column, String field, int max) throws Exception {
+        String summary = importRows(type, headerOf(type),
+                rowOf(type, column, "1".repeat(max + 1)), rowOf(type, column, "1".repeat(max)));
+
+        assertThat(jdbc.queryForList("SELECT length(" + field + ") FROM " + tableOf(type), Integer.class))
+                .containsExactly(max);
+        assertThat(summary).contains("Row 2: The text in column " + column + " must have between ")
+                .contains(String.format(Locale.US, "%,d characters", max)).doesNotContain("Row 3: ");
+    }
+
+    @Test
+    void aNameShorterThanTheFormAcceptsRefusesItsRow() throws Exception {
+        assertThat(readers(reader("10001", "nome_completo", "Al"), reader("10001", "nome_completo", "Ada")))
+                .contains("Row 2: The text in column nome_completo must have between 3 and 110 characters.")
+                .doesNotContain("Row 3: ");
+        assertThat(readerRepository.findAll()).extracting(Reader::getFullName).containsExactly("Ada");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"-1", "0", "#-1"})
+    void aCorrectedPageCountIsSavedAfterTheRefusedOne(String pages) throws Exception {
+        String summary = books(
+                book("Refused", "isbn", "9780000000001", "numero_paginas", pages),
+                book("Corrected", "isbn", "9780000000001", "numero_paginas", "1"));
+
+        assertThat(bookRepository.findAll()).extracting(Book::getTitle).containsExactly("Corrected");
+        assertThat(summary).contains("Row 2: Invalid value in column numero_paginas: ").doesNotContain("Row 3: ");
+    }
+
+    @Test
+    void aCorrectedPublicationDateIsSavedAfterTheRefusedOne() throws Exception {
+        String summary = books(
+                book("Refused", "isbn", "9780000000001", "data_lancamento", "@" + LocalDate.now().plusDays(2)),
+                book("Corrected", "isbn", "9780000000001", "data_lancamento", "@" + LocalDate.now().minusDays(2)));
+
+        assertThat(bookRepository.findAll()).extracting(Book::getTitle).containsExactly("Corrected");
+        assertThat(summary).contains("Row 2: Publication date cannot be in the future.").doesNotContain("Row 3: ");
+    }
+
+    /** O caractere nulo só é recusado ao gravar, quando a linha de baixo já foi lida. */
+    @ParameterizedTest
+    @CsvSource({
+            "pt-BR, 'Linha 3: ISBN duplicado na planilha: 9780000000001. A linha 2, a primeira com esse valor, também não foi salva.'",
+            "en-US, 'Row 3: Duplicate ISBN in spreadsheet: 9780000000001. Row 2, the first one with this value, was not saved either.'",
+            "es, 'La fila 2, la primera con este valor, tampoco se guardó.'",
+            "hi, 'इस मान वाली पहली पंक्ति 2 भी सहेजी नहीं गई।'",
+            "zh, '第 2 行（首个使用该值的行）也未保存。'"})
+    void aRepeatedRowSaysThatTheFirstOneWasNotSaved(String language, String reason) throws Exception {
+        String summary = importService.importar("livro", sheet(BOOK_HEADER,
+                book("Ref_x0000_used", "isbn", "9780000000001"),
+                book("Repeated", "isbn", "9780000000001"),
+                book("Stored", "isbn", "9780000000002"),
+                book("Repeated too", "isbn", "9780000000002")), Locale.forLanguageTag(language));
+
+        assertThat(bookRepository.findAll()).extracting(Book::getTitle).containsExactly("Stored");
+        assertThat(summary).containsOnlyOnce(reason);
+    }
+
     // ---- caches ----------------------------------------------------------------------------
+
+    @Test
+    void anImportOfReadersRefreshesTheCount() throws Exception {
+        assertThat(readerService.getContagemTotal()).isZero();
+
+        readers(reader("10001"), reader("10002"));
+
+        assertThat(readerService.getContagemTotal()).isEqualTo(2);
+    }
+
+    @Test
+    void theRegistrationAndTheRemovalOfAReaderRefreshTheCount() {
+        assertThat(readerService.getContagemTotal()).isZero();
+        readerService.cadastrar(ReaderRequest.builder().registrationNumber("10001").fullName("Ada Lovelace").build());
+        assertThat(readerService.getContagemTotal()).isEqualTo(1);
+        readerService.excluir("10001");
+        assertThat(readerService.getContagemTotal()).isZero();
+    }
 
     @Test
     void anImportOfBooksRefreshesTheCatalogueAndTheCount() throws Exception {
@@ -366,6 +560,36 @@ class ImportRowsPostgresTest {
         return importService.importar(type, sheet(all), Locale.US);
     }
 
+    private static String[] headerOf(String type) {
+        return switch (type) {
+            case "leitor" -> READER_HEADER;
+            case "livro" -> BOOK_HEADER;
+            default -> COPY_HEADER;
+        };
+    }
+
+    private static String tableOf(String type) {
+        return switch (type) {
+            case "leitor" -> "reader";
+            case "livro" -> "book";
+            default -> "book_copy";
+        };
+    }
+
+    private Integer count(String type) {
+        return jdbc.queryForObject("SELECT count(*) FROM " + tableOf(type), Integer.class);
+    }
+
+    /** Uma linha aceita da planilha, sempre com a mesma chave. */
+    private String[] rowOf(String type, String... columnsAndValues) {
+        return switch (type) {
+            case "leitor" -> reader("10001", columnsAndValues);
+            case "livro" -> filled(book("First", "isbn", "9780000000001"), BOOK_HEADER, columnsAndValues);
+            default -> filled(new String[] {"C1", storedBook("Stored").toString(), "A-01", ""}, COPY_HEADER,
+                    columnsAndValues);
+        };
+    }
+
     private static String[] reader(String number, String... columnsAndValues) {
         return filled(filled(blank(READER_HEADER), READER_HEADER,
                 "matricula", number, "nome_completo", "Ada Lovelace"), READER_HEADER, columnsAndValues);
@@ -408,21 +632,33 @@ class ImportRowsPostgresTest {
                 .flatMap(genre -> genre.getBooks().stream()).map(BookCardResponse::getTitle).toList();
     }
 
-    /** {@code #} escreve um número, e {@code =} o resultado, já calculado, de uma fórmula. */
+    /**
+     * {@code #} escreve um número, {@code @} uma data, {@code ?} um sim ou não e {@code !} um erro;
+     * {@code =} antes deles, ou de um texto, faz do valor o resultado já calculado de uma fórmula.
+     */
     private static MockMultipartFile sheet(String[]... rows) throws Exception {
         try (Workbook workbook = new XSSFWorkbook(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             Sheet sheet = workbook.createSheet();
+            CellStyle date = workbook.createCellStyle();
+            date.setDataFormat(workbook.createDataFormat().getFormat("dd/mm/yyyy"));
             for (int i = 0; i < rows.length; i++) {
                 Row row = sheet.createRow(i);
                 for (int j = 0; j < rows[i].length; j++) {
                     Cell cell = row.createCell(j);
                     String value = rows[i][j];
                     if (value.startsWith("=")) {
-                        cell.setCellFormula("A1");
+                        cell.setCellFormula(value.startsWith("=?") ? "1=1" : "A1");
                         value = value.substring(1);
                     }
                     if (value.startsWith("#")) {
                         cell.setCellValue(Double.parseDouble(value.substring(1)));
+                    } else if (value.startsWith("@")) {
+                        cell.setCellValue(LocalDate.parse(value.substring(1)));
+                        cell.setCellStyle(date);
+                    } else if (value.startsWith("?")) {
+                        cell.setCellValue(Boolean.parseBoolean(value.substring(1)));
+                    } else if (value.equals("!")) {
+                        cell.setCellErrorValue(FormulaError.DIV0.getCode());
                     } else {
                         cell.setCellValue(value);
                     }

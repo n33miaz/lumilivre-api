@@ -4,6 +4,10 @@ import static br.com.lumilivre.api.config.CacheNames.READER_COUNT;
 import static br.com.lumilivre.api.utils.TextUtils.blankToNull;
 import static br.com.lumilivre.api.utils.TextUtils.stateCode;
 
+import java.lang.annotation.ElementType;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.lang.annotation.Target;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Locale;
@@ -81,6 +85,13 @@ public class ReaderService {
             "phoneNumber", "phoneNumber",
             "penaltyCode", "penaltyCode",
             "birthDate", "birthDate");
+
+    /** Os caches que contam leitores: o cadastro, a remoção e a importação limpam a mesma lista. */
+    @Target(ElementType.METHOD)
+    @Retention(RetentionPolicy.RUNTIME)
+    @CacheEvict(cacheNames = READER_COUNT, allEntries = true)
+    private @interface EvictReaderCaches {
+    }
 
     private final ReaderRepository readerRepository;
     private final CourseRepository courseRepository;
@@ -170,7 +181,7 @@ public class ReaderService {
 
     @Auditable(action = "READER_CREATED", targetParam = "#request.registrationNumber")
     @Transactional
-    @CacheEvict(value = READER_COUNT, allEntries = true)
+    @EvictReaderCaches
     public Reader cadastrar(ReaderRequest request) {
         String matricula = blankToNull(request.getRegistrationNumber());
         if (matricula == null) {
@@ -298,7 +309,7 @@ public class ReaderService {
 
     @Auditable(action = "READER_DELETED", targetParam = "#matricula")
     @Transactional
-    @CacheEvict(value = READER_COUNT, allEntries = true)
+    @EvictReaderCaches
     public void excluir(String matricula) {
         Reader reader = readerRepository.findByRegistrationNumber(matricula)
                 .orElseThrow(() -> ResourceNotFoundException.ofKey("reader.not-found"));
@@ -307,6 +318,12 @@ public class ReaderService {
             appUserRepository.delete(reader.getAppUser());
         }
         readerRepository.delete(reader);
+    }
+
+    /** Para a importação, que grava direto nos repositórios: chamar depois do commit. */
+    @EvictReaderCaches
+    public void limparCaches() {
+        log.debug("Caches de leitores limpos");
     }
 
     @Auditable(action = "READER_PASSWORD_RESET", targetParam = "#matricula")

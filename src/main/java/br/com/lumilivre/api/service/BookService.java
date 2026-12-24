@@ -426,10 +426,15 @@ public class BookService {
 
     private void validarCampos(BookRequest request) {
         if (isVazio(request.getTitle())) throw BusinessRuleException.ofKey("book.form.title.required");
-        if (request.getPublicationDate() != null && request.getPublicationDate().isAfter(LocalDate.now()))
-            throw BusinessRuleException.ofKey("book.form.publication-date.future-not-allowed");
+        validarDataLancamento(request.getPublicationDate());
         if (isVazio(request.getPublisher())) throw BusinessRuleException.ofKey("book.form.publisher.required");
         if (isVazio(request.getAuthor())) throw BusinessRuleException.ofKey("book.form.author.required");
+    }
+
+    /** A mesma regra para o formulário e para a planilha. */
+    static void validarDataLancamento(LocalDate data) {
+        if (data != null && data.isAfter(LocalDate.now()))
+            throw BusinessRuleException.ofKey("book.form.publication-date.future-not-allowed");
     }
 
     private Book montarLivro(Book book, BookRequest request, MultipartFile file) {
