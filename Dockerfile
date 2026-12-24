@@ -18,7 +18,7 @@
 # =============================================================================
 
 # ---- Stage 1: build (Maven + JDK 17) ----------------------------------------
-FROM maven:3.9-eclipse-temurin-17 AS build
+FROM maven:3.9-eclipse-temurin-17@sha256:1a352420f7aba21f5ad08df31bab55f74c013fb491f1ae8ab1dd7ff9ed698584 AS build
 WORKDIR /build
 
 # Camada de dependências: só o pom.xml primeiro, para o cache do Docker
@@ -32,7 +32,7 @@ COPY src ./src
 RUN mvn -q -B -DskipTests package
 
 # ---- Stage 2: runtime (JRE 17 slim) ------------------------------------------
-FROM eclipse-temurin:17-jre-alpine
+FROM eclipse-temurin:17-jre-alpine@sha256:2b4113ae80e31f103b284dd3bc3e008add670cf8555417b5b289fa1128f2f0a3
 WORKDIR /app
 
 # Usuário não-root; /app/storage é o destino do LUMILIVRE_STORAGE_PROVIDER=local
