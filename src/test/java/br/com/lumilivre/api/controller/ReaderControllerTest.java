@@ -1,5 +1,6 @@
 package br.com.lumilivre.api.controller;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
@@ -19,6 +20,7 @@ import br.com.lumilivre.api.config.MessageResolver;
 import br.com.lumilivre.api.config.MethodSecuritySliceConfig;
 import br.com.lumilivre.api.dto.reader.ReaderListItem;
 import br.com.lumilivre.api.dto.reader.ReaderPenaltySummaryResponse;
+import br.com.lumilivre.api.dto.reader.ReaderRequest;
 import br.com.lumilivre.api.mapper.ReaderMapper;
 import br.com.lumilivre.api.model.Reader;
 import br.com.lumilivre.api.security.CustomUserDetailsService;
@@ -29,6 +31,7 @@ import br.com.lumilivre.api.service.ReaderService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
@@ -38,6 +41,7 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.http.MediaType;
 import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 @WebMvcTest(controllers = ReaderController.class)
 @Import({MethodSecuritySliceConfig.class, I18nConfig.class, MessageResolver.class, ReaderMapper.class, EnumLabelResolver.class})
@@ -123,15 +127,57 @@ class ReaderControllerTest {
             "postalCode, 01001-00, 400",
             "registrationNumber, '', 200",
             "registrationNumber, 12345, 200",
-            "registrationNumber, 1234, 400"
+            "registrationNumber, 1234, 400",
+            "cpf, '', 200",
+            "cpf, 11111111111, 200",
+            "cpf, ' 11111111111 ', 200",
+            "cpf, 1111111111, 400",
+            "cpf, 111111111111, 400",
+            "email, ada, 400"
     })
     void anEmptyFieldWithAFormatIsNotInformed(String field, String value, int expected) throws Exception {
         when(readerService.atualizar(anyString(), any())).thenReturn(new Reader());
 
-        mockMvc.perform(put("/api/readers/12345").with(csrf())
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"fullName\": \"Maria\", \"%s\": \"%s\"}".formatted(field, value)))
+        mockMvc.perform(updateWith(field, value))
                 .andExpect(status().is(expected));
+    }
+
+    /** O limite de cada campo é o da coluna: mais que isso é um 400, não um erro do banco. */
+    @ParameterizedTest
+    @CsvSource({
+            "phoneNumber, 20",
+            "readerCategory, 80",
+            "street, 255",
+            "addressComplement, 55",
+            "district, 55",
+            "city, 55"
+    })
+    void aTextLongerThanItsColumnIsRefused(String field, int limit) throws Exception {
+        when(readerService.atualizar(anyString(), any())).thenReturn(new Reader());
+
+        mockMvc.perform(updateWith(field, "x".repeat(limit))).andExpect(status().isOk());
+        mockMvc.perform(updateWith(field, "x".repeat(limit + 1)).header("Accept-Language", "en-US"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.violations." + field)
+                        .value("Must be between 0 and " + limit + " characters"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(value = {"' ada@example.test ', ada@example.test", "'  ', NULL", "'', NULL"}, nullValues = "NULL")
+    void anEmailIsTrimmedBeforeItsFormatIsChecked(String typed, String expected) throws Exception {
+        when(readerService.atualizar(anyString(), any())).thenReturn(new Reader());
+
+        mockMvc.perform(updateWith("email", typed)).andExpect(status().isOk());
+
+        ArgumentCaptor<ReaderRequest> request = ArgumentCaptor.forClass(ReaderRequest.class);
+        verify(readerService).atualizar(anyString(), request.capture());
+        assertThat(request.getValue().getEmail()).isEqualTo(expected);
+    }
+
+    private static MockHttpServletRequestBuilder updateWith(String field, String value) {
+        return put("/api/readers/12345").with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"fullName\": \"Maria\", \"%s\": \"%s\"}".formatted(field, value));
     }
 
     /**

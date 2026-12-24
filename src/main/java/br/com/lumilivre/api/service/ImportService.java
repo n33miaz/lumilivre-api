@@ -5,7 +5,9 @@ import static br.com.lumilivre.api.utils.TextUtils.stateCode;
 
 import java.io.InputStream;
 import java.util.*;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import br.com.lumilivre.api.enums.AgeRating;
 import br.com.lumilivre.api.enums.BookCopyStatus;
 import br.com.lumilivre.api.enums.CoverType;
@@ -22,7 +24,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
 @Service
@@ -97,14 +98,20 @@ public class ImportService {
 
     // ==================== IMPORTAÇÃO DE LEITORES ===================
 
-    @Transactional
     protected String importarLeitores(MultipartFile file, Locale locale) throws Exception {
-        List<Reader> leitoresParaSalvar = new ArrayList<>();
+        List<Linha<Reader>> leitoresParaSalvar = new ArrayList<>();
         List<ErroImportacao> logErros = new ArrayList<>();
         Set<String> matriculasNoExcel = new HashSet<>();
 
         Set<String> matriculasExistentes = leitorRepository.findAllMatriculas();
         Set<String> cpfsExistentes = leitorRepository.findAllCpfs();
+        // Como o índice único, que não distingue maiúsculas de minúsculas.
+        Set<String> emailsExistentes = Stream
+                .concat(leitorRepository.findAllEmails().stream(), usuarioRepository.findAllEmails().stream())
+                .map(ImportService::emailKey)
+                .collect(Collectors.toSet());
+        Set<String> cpfsNoExcel = new HashSet<>();
+        Set<String> emailsNoExcel = new HashSet<>();
 
         Map<Integer, Course> coursesMap = courseRepository.findAll().stream()
                 .collect(Collectors.toMap(Course::getId, c -> c));
@@ -149,11 +156,25 @@ public class ImportService {
                                 "import.error.cpf.already-exists", leitor.getCpf()));
                         continue;
                     }
-                    if (leitor.getEmail() != null && usuarioRepository.existsByEmail(leitor.getEmail())) {
+                    String email = emailKey(leitor.getEmail());
+                    if (email != null && emailsExistentes.contains(email)) {
                         logErros.add(new ErroImportacao(linhaNum,
                                 "import.error.email.already-linked", leitor.getEmail()));
                         continue;
                     }
+                    if (leitor.getCpf() != null && cpfsNoExcel.contains(leitor.getCpf())) {
+                        logErros.add(new ErroImportacao(linhaNum,
+                                "import.error.cpf.duplicate-in-sheet", leitor.getCpf()));
+                        continue;
+                    }
+                    if (email != null && emailsNoExcel.contains(email)) {
+                        logErros.add(new ErroImportacao(linhaNum,
+                                "import.error.email.duplicate-in-sheet", leitor.getEmail()));
+                        continue;
+                    }
+                    // Só a linha aceita reserva os seus valores.
+                    cpfsNoExcel.add(leitor.getCpf());
+                    emailsNoExcel.add(email);
 
                     // Como no cadastro manual: a conta de acesso exige e-mail.
                     if (leitor.getEmail() != null) {
@@ -167,7 +188,7 @@ public class ImportService {
                         leitor.setAppUser(usuario);
                     }
 
-                    leitoresParaSalvar.add(leitor);
+                    leitoresParaSalvar.add(new Linha<>(linhaNum, leitor));
 
                 } catch (Exception e) {
                     logErros.add(new ErroImportacao(linhaNum, "import.error.generic", e.getMessage()));
@@ -175,7 +196,20 @@ public class ImportService {
             }
         }
 
-        return salvarEmLotes(leitoresParaSalvar, leitorRepository, "import.entity.readers", logErros, locale);
+        return salvarEmLotes(leitoresParaSalvar, leitorRepository, ImportService::semIdentidade,
+                "import.entity.readers", logErros, locale);
+    }
+
+    private static void semIdentidade(Reader leitor) {
+        leitor.setId(null);
+        if (leitor.getAppUser() != null) {
+            leitor.getAppUser().setId(null);
+            leitor.getAppUser().setRowVersion(null);
+        }
+    }
+
+    private static String emailKey(String email) {
+        return email == null ? null : email.toLowerCase(Locale.ROOT);
     }
 
     private Reader criarLeitorFromRow(Row row, Map<String, Integer> headerMap,
@@ -247,9 +281,8 @@ public class ImportService {
 
     // ===================== IMPORTAÇÃO DE LIVROS =====================
 
-    @Transactional
     protected String importarLivros(MultipartFile file, Locale locale) throws Exception {
-        List<Book> livrosParaSalvar = new ArrayList<>();
+        List<Linha<Book>> livrosParaSalvar = new ArrayList<>();
         List<ErroImportacao> logErros = new ArrayList<>();
         Set<String> isbnsNoExcel = new HashSet<>();
 
@@ -279,14 +312,20 @@ public class ImportService {
                     }
 
                     Book livro = criarLivroFromRow(row, headerMap, locale);
-                    livrosParaSalvar.add(livro);
+                    livrosParaSalvar.add(new Linha<>(linhaNum, livro));
 
                 } catch (Exception e) {
                     logErros.add(new ErroImportacao(linhaNum, "import.error.generic", e.getMessage()));
                 }
             }
         }
-        return salvarEmLotes(livrosParaSalvar, livroRepository, "import.entity.books", logErros, locale);
+        return salvarEmLotes(livrosParaSalvar, livroRepository, ImportService::semIdentidade,
+                "import.entity.books", logErros, locale);
+    }
+
+    private static void semIdentidade(Book livro) {
+        livro.setId(null);
+        livro.setGenres(new HashSet<>());
     }
 
     private Book criarLivroFromRow(Row row, Map<String, Integer> headerMap, Locale locale) {
@@ -323,9 +362,8 @@ public class ImportService {
 
     // ===================== IMPORTAÇÃO DE EXEMPLARES =====================
 
-    @Transactional
     protected String importarExemplares(MultipartFile file, Locale locale) throws Exception {
-        List<BookCopy> exemplaresParaSalvar = new ArrayList<>();
+        List<Linha<BookCopy>> exemplaresParaSalvar = new ArrayList<>();
         List<ErroImportacao> logErros = new ArrayList<>();
         Set<String> tombosNoExcel = new HashSet<>();
 
@@ -356,7 +394,7 @@ public class ImportService {
                     }
 
                     BookCopy exemplar = criarExemplarFromRow(row, headerMap, locale);
-                    exemplaresParaSalvar.add(exemplar);
+                    exemplaresParaSalvar.add(new Linha<>(linhaNum, exemplar));
 
                 } catch (Exception e) {
                     logErros.add(new ErroImportacao(linhaNum, "import.error.generic", e.getMessage()));
@@ -364,7 +402,8 @@ public class ImportService {
             }
         }
 
-        return salvarEmLotes(exemplaresParaSalvar, exemplarRepository, "import.entity.copies", logErros, locale);
+        return salvarEmLotes(exemplaresParaSalvar, exemplarRepository, exemplar -> exemplar.setId(null),
+                "import.entity.copies", logErros, locale);
     }
 
     private BookCopy criarExemplarFromRow(Row row, Map<String, Integer> headerMap, Locale locale) {
@@ -396,22 +435,43 @@ public class ImportService {
 
     // ===================== UTILITÁRIOS =====================
 
-    private <T> String salvarEmLotes(List<T> lista, JpaRepository<T, ?> repository, String entityKey,
-            List<ErroImportacao> erros, Locale locale) {
+    /**
+     * Cada lote é uma transação. O lote que o banco recusa é refeito linha a linha,
+     * cada uma na sua, para que só a linha ruim fique de fora.
+     */
+    private <T> String salvarEmLotes(List<Linha<T>> lista, JpaRepository<T, ?> repository, Consumer<T> semIdentidade,
+            String entityKey, List<ErroImportacao> erros, Locale locale) {
         int salvos = 0;
         for (int i = 0; i < lista.size(); i += BATCH_SIZE) {
             int fim = Math.min(i + BATCH_SIZE, lista.size());
-            List<T> lote = lista.subList(i, fim);
+            List<Linha<T>> lote = lista.subList(i, fim);
             try {
-                repository.saveAll(lote);
+                repository.saveAll(lote.stream().map(Linha::entidade).toList());
                 salvos += lote.size();
             } catch (Exception e) {
-                erros.add(new ErroImportacao(-1, "import.error.batch-save-failed",
-                        i / BATCH_SIZE + 1, e.getMessage()));
-                log.error("Erro ao salvar lote de {}", entityKey, e);
+                log.warn("Lote de {} recusado, salvando linha a linha", entityKey, e);
+                for (Linha<T> linha : lote) {
+                    if (salvarLinha(linha, repository, semIdentidade, entityKey, erros)) {
+                        salvos++;
+                    }
+                }
             }
         }
         return gerarResumo(entityKey, salvos, erros, locale);
+    }
+
+    /** A tentativa desfeita deixa um id na entidade, que faria dela a edição de uma linha inexistente. */
+    private <T> boolean salvarLinha(Linha<T> linha, JpaRepository<T, ?> repository, Consumer<T> semIdentidade,
+            String entityKey, List<ErroImportacao> erros) {
+        try {
+            semIdentidade.accept(linha.entidade());
+            repository.save(linha.entidade());
+            return true;
+        } catch (Exception e) {
+            log.error("Erro ao salvar a linha {} de {}", linha.numero(), entityKey, e);
+            erros.add(new ErroImportacao(linha.numero(), "import.error.row-save-failed"));
+            return false;
+        }
     }
 
     private Map<String, Integer> mapearCabecalhos(Row headerRow) {
@@ -453,6 +513,9 @@ public class ImportService {
                 sb.append("...");
         }
         return sb.toString();
+    }
+
+    private record Linha<T>(int numero, T entidade) {
     }
 
     private record ErroImportacao(int linha, String messageKey, Object... args) {

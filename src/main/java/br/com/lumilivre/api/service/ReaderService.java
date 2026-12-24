@@ -6,6 +6,7 @@ import static br.com.lumilivre.api.utils.TextUtils.stateCode;
 
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Locale;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -46,6 +47,7 @@ import br.com.lumilivre.api.repository.ReaderRepository;
 import br.com.lumilivre.api.repository.StudyShiftRepository;
 import br.com.lumilivre.api.security.Auditable;
 import br.com.lumilivre.api.security.CustomUserDetails;
+import br.com.lumilivre.api.service.infra.AfterCommit;
 import br.com.lumilivre.api.service.infra.EmailService;
 import br.com.lumilivre.api.service.infra.postalcode.PostalAddress;
 import br.com.lumilivre.api.service.infra.postalcode.PostalCodeRouter;
@@ -245,12 +247,9 @@ public class ReaderService {
     private Reader salvarComContaNova(Reader reader) {
         reader.setAppUser(criarUsuarioParaLeitor(reader));
         Reader savedReader = readerRepository.save(reader);
-        try {
-            emailService.enviarSenhaInicial(reader.getEmail(), reader.getFullName(),
-                    reader.getRegistrationNumber(), LocaleContextHolder.getLocale());
-        } catch (Exception e) {
-            log.warn("Initial password message not sent: {}", e.getMessage());
-        }
+        Locale locale = LocaleContextHolder.getLocale();
+        AfterCommit.send(() -> emailService.enviarSenhaInicial(savedReader.getEmail(), savedReader.getFullName(),
+                savedReader.getRegistrationNumber(), locale));
         return savedReader;
     }
 

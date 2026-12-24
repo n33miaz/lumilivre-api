@@ -26,10 +26,11 @@ import jakarta.persistence.LockModeType;
 // nulo nao gera predicado nenhum — nao ha parametro sem tipo para inferir.
 public interface AppUserRepository extends JpaRepository<AppUser, UUID>, JpaSpecificationExecutor<AppUser> {
 
-    boolean existsByEmail(String email);
-
     /** Como o índice único, que não distingue maiúsculas de minúsculas. */
     boolean existsByEmailIgnoreCase(String email);
+
+    @Query("SELECT u.email FROM AppUser u")
+    List<String> findAllEmails();
 
     boolean existsByReader(Reader reader);
 

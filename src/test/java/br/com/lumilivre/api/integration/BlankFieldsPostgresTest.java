@@ -3,11 +3,14 @@ package br.com.lumilivre.api.integration;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
+import static org.assertj.core.api.Assertions.assertThatRuntimeException;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayOutputStream;
@@ -31,12 +34,15 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mail.MailSendException;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.support.TransactionOperations;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -44,12 +50,15 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import br.com.lumilivre.api.dto.book.BookListItemProjection;
 import br.com.lumilivre.api.dto.book.BookRequest;
 import br.com.lumilivre.api.dto.reader.ReaderRequest;
+import br.com.lumilivre.api.dto.user.UserRequest;
 import br.com.lumilivre.api.enums.LibraryType;
+import br.com.lumilivre.api.enums.Role;
 import br.com.lumilivre.api.exception.custom.BusinessRuleException;
 import br.com.lumilivre.api.model.Book;
 import br.com.lumilivre.api.model.Reader;
 import br.com.lumilivre.api.repository.BookRepository;
 import br.com.lumilivre.api.repository.ReaderRepository;
+import br.com.lumilivre.api.service.AppUserService;
 import br.com.lumilivre.api.service.BookService;
 import br.com.lumilivre.api.service.DueDateNotificationJob;
 import br.com.lumilivre.api.service.ImportService;
@@ -94,8 +103,17 @@ class BlankFieldsPostgresTest {
 
     private static final String XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     private static final String CEP = "01001000";
+    private static final String[] READER_HEADER = {"matricula", "nome_completo", "cpf", "celular", "email",
+            "data_nascimento", "cep", "logradouro", "bairro", "localidade", "uf", "numero_casa", "complemento",
+            "curso_id", "turno_id", "modulo_id"};
+    private static final String[] BOOK_HEADER = {"isbn", "nome", "autor", "editora", "data_lancamento",
+            "numero_paginas", "edicao", "volume", "sinopse", "imagem", "classificacao_etaria", "tipo_capa",
+            "cdd_codigo"};
+    private static final String[] COPY_HEADER = {"tombo", "livro_id", "localizacao_fisica", "status_livro"};
 
     @Autowired private ReaderService readerService;
+    @Autowired private AppUserService appUserService;
+    @Autowired private TransactionOperations transaction;
     @Autowired private ImportService importService;
     @Autowired private BookService bookService;
     @Autowired private LoanService loanService;
@@ -249,6 +267,87 @@ class BlankFieldsPostgresTest {
         assertEmailInUse(() -> readerService.cadastrar(reader("10005").email(email).build()));
     }
 
+    /** O CPF incompleto só é recusado pelo banco no commit, depois que o serviço terminou. */
+    @Test
+    void anEditWhoseCommitFailsSendsNoMessage() {
+        readerService.cadastrar(reader("10001").build());
+
+        assertThatExceptionOfType(DataIntegrityViolationException.class).isThrownBy(() -> readerService
+                .atualizar("10001", reader("10001").email("ada@example.test").cpf("123").build()));
+
+        assertThat(accounts()).isEmpty();
+        verifyNoInteractions(emailService);
+    }
+
+    @Test
+    void aRegistrationWhoseCommitFailsSendsNoMessage() {
+        assertThatRuntimeException().isThrownBy(() -> readerService
+                .cadastrar(reader("10001").email("ada@example.test").cpf("123").build()));
+
+        assertThat(accounts()).isEmpty();
+        verifyNoInteractions(emailService);
+    }
+
+    @Test
+    void aStaffAccountThatIsRolledBackSendsNoMessage() {
+        transaction.executeWithoutResult(status -> {
+            appUserService.createAdmin(staff("ada@example.test"));
+            status.setRollbackOnly();
+        });
+
+        assertThat(accounts()).isEmpty();
+        verifyNoInteractions(emailService);
+    }
+
+    @Test
+    void aFailedSendingKeepsTheAccount() {
+        doThrow(new MailSendException("down")).when(emailService).enviarSenhaInicial(any(), any(), any(), any());
+        doThrow(new MailSendException("down")).when(emailService)
+                .enviarSenhaInicialAdmin(any(), any(), any(), any());
+
+        readerService.cadastrar(reader("10001").email("ada@example.test").build());
+        appUserService.createAdmin(staff("grace@example.test"));
+
+        assertThat(accounts()).containsExactlyInAnyOrder("ada@example.test", "grace@example.test");
+        verify(emailService).enviarSenhaInicial(eq("ada@example.test"), any(), any(), any());
+        verify(emailService).enviarSenhaInicialAdmin(eq("grace@example.test"), any(), any(), any());
+    }
+
+    // ---- contas da equipe -----------------------------------------------------------
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Staff@Example.test", "Reader@Example.test", "reader@example.test"})
+    void aStaffAddressInUseIsRefused(String email) {
+        jdbc.update("INSERT INTO reader (registration_number, full_name, email) "
+                + "VALUES ('10001', 'Grace Hopper', 'reader@example.test')");
+        jdbc.update("INSERT INTO app_user (email, role) VALUES ('staff@example.test', 'LIBRARIAN')");
+        UUID other = jdbc.queryForObject("INSERT INTO app_user (email, role) "
+                + "VALUES ('other@example.test', 'LIBRARIAN') RETURNING id", UUID.class);
+
+        for (ThrowingCallable action : List.<ThrowingCallable>of(
+                () -> appUserService.createAdmin(staff(email)),
+                () -> appUserService.updateUser(other, staff(email)))) {
+            assertThatExceptionOfType(BusinessRuleException.class).isThrownBy(action)
+                    .satisfies(error -> assertThat(error.getMessageKey()).isEqualTo("user.email.in-use"));
+        }
+        assertThat(accounts()).containsExactlyInAnyOrder("staff@example.test", "other@example.test");
+        verifyNoInteractions(emailService);
+    }
+
+    /** O endereço do próprio cadastro também é da pessoa, mesmo quando a conta usa outro. */
+    @Test
+    void theOwnAddressIsAcceptedInAnotherCase() {
+        UUID staff = appUserService.createAdmin(staff("staff@example.test")).getId();
+        readerService.cadastrar(reader("10001").email("ada@example.test").build());
+        UUID account = jdbc.queryForObject("SELECT id FROM app_user WHERE role = 'READER'", UUID.class);
+        jdbc.update("UPDATE reader SET email = 'new@example.test'");
+
+        appUserService.updateUser(staff, staff("Staff@Example.test"));
+        appUserService.updateUser(account, staff("New@Example.test"));
+
+        assertThat(accounts()).containsExactlyInAnyOrder("Staff@Example.test", "New@Example.test");
+    }
+
     // ---- empréstimos de quem não tem e-mail -----------------------------------------
 
     @Test
@@ -335,6 +434,110 @@ class BlankFieldsPostgresTest {
         assertThat(readerRepository.findAllMatriculas()).containsExactlyInAnyOrder("10001", "10003");
         assertThat(stored("10001").getStateCode()).isEqualTo("SP");
         assertThat(summary).contains("Row 3: ").contains("Somewhere");
+    }
+
+    /** Como no cadastro manual: contas e leitores sem conta, sem distinguir maiúsculas. */
+    @Test
+    void anEmailInUseIsAnErrorOfItsRowOnly() throws Exception {
+        jdbc.update("INSERT INTO app_user (email, role) VALUES ('staff@example.test', 'LIBRARIAN')");
+        jdbc.update("INSERT INTO reader (registration_number, full_name, email) "
+                + "VALUES ('10000', 'Katherine Johnson', 'reader@example.test')");
+
+        String summary = importService.importar("leitor", sheet(READER_HEADER,
+                readerRow("10001", "", "Staff@Example.test"),
+                readerRow("10002", "", "Reader@Example.test"),
+                readerRow("10003", "", "mary@example.test")), Locale.US);
+
+        assertThat(readerRepository.findAllMatriculas()).containsExactlyInAnyOrder("10000", "10003");
+        assertThat(summary).contains("Row 2: ").contains("Row 3: ").doesNotContain("Row 4: ");
+    }
+
+    @Test
+    void aRepeatedEmailIsAnErrorOfItsRowOnly() throws Exception {
+        String summary = importService.importar("leitor", sheet(READER_HEADER,
+                readerRow("10001", "", "ada@example.test"),
+                readerRow("10002", "", "Ada@Example.test"),
+                readerRow("10003", "", "mary@example.test")), Locale.US);
+
+        assertThat(readerRepository.findAllMatriculas()).containsExactlyInAnyOrder("10001", "10003");
+        assertThat(summary).contains("Row 3: Duplicate e-mail in spreadsheet: Ada@Example.test");
+    }
+
+    @Test
+    void aRepeatedCpfIsAnErrorOfItsRowOnly() throws Exception {
+        String summary = importService.importar("leitor", sheet(READER_HEADER,
+                readerRow("10001", "111.111.111-11", ""),
+                readerRow("10002", "11111111111", ""),
+                readerRow("10003", "22222222222", "")), Locale.US);
+
+        assertThat(readerRepository.findAllMatriculas()).containsExactlyInAnyOrder("10001", "10003");
+        assertThat(summary).contains("Row 3: Duplicate CPF in spreadsheet: 11111111111");
+    }
+
+    @Test
+    void aRefusedRowDoesNotReserveItsEmailOrCpf() throws Exception {
+        jdbc.update("INSERT INTO reader (registration_number, full_name, cpf, email) "
+                + "VALUES ('10000', 'Katherine Johnson', '99999999999', 'reader@example.test')");
+
+        importService.importar("leitor", sheet(READER_HEADER,
+                readerRow("10001", "99999999999", "ada@example.test"),
+                readerRow("10002", "11111111111", "reader@example.test"),
+                readerRow("10003", "11111111111", "ada@example.test"),
+                readerRow("10004", "11111111111", "mary@example.test"),
+                readerRow("10005", "22222222222", "mary@example.test")));
+
+        assertThat(readerRepository.findAllMatriculas()).containsExactlyInAnyOrder("10000", "10003", "10005");
+    }
+
+    /** O que só o banco recusa também não derruba o lote, e o texto dele não chega à resposta. */
+    @Test
+    void aReaderRefusedByTheDatabaseIsAnErrorOfItsRowOnly() throws Exception {
+        String summary = importService.importar("leitor", sheet(READER_HEADER,
+                readerRow("10001", "", "ada@example.test"),
+                readerRow("10002", "123", "grace@example.test"),
+                readerRow("10003", "", "mary@example.test")), Locale.US);
+
+        assertThat(readerRepository.findAllMatriculas()).containsExactlyInAnyOrder("10001", "10003");
+        assertThat(accounts()).containsExactlyInAnyOrder("ada@example.test", "mary@example.test");
+        assertPlainRowError(summary);
+    }
+
+    @Test
+    void aBookRefusedByTheDatabaseIsAnErrorOfItsRowOnly() throws Exception {
+        String summary = importService.importar("livro", sheet(BOOK_HEADER,
+                bookRow("9780000000001", "First"),
+                bookRow("9780000000002-longer-than-the-column", "Second"),
+                bookRow("9780000000003", "Third")), Locale.US);
+
+        assertThat(bookRepository.findAll()).extracting(Book::getTitle).containsExactlyInAnyOrder("First", "Third");
+        assertPlainRowError(summary);
+    }
+
+    @Test
+    void aCopyRefusedByTheDatabaseIsAnErrorOfItsRowOnly() throws Exception {
+        String book = book("First", null, null, "C1").toString();
+
+        String summary = importService.importar("exemplar", sheet(COPY_HEADER,
+                new String[] {"C2", book, "A-01"},
+                new String[] {"C3-longer-than-the-column", book, "A-01"},
+                new String[] {"C4", book, "A-01"}), Locale.US);
+
+        assertThat(copyCodes()).containsExactly("C1", "C2", "C4");
+        assertPlainRowError(summary);
+    }
+
+    @Test
+    void aRepeatedCopyCodeIsAnErrorOfItsRowOnly() throws Exception {
+        String book = book("First", null, null, "C1").toString();
+
+        String summary = importService.importar("exemplar", sheet(COPY_HEADER,
+                new String[] {"C2", book, "A-01"},
+                new String[] {"C2", book, "A-01"},
+                new String[] {"C1", book, "A-01"},
+                new String[] {"C3", book, "A-01"}), Locale.US);
+
+        assertThat(copyCodes()).containsExactly("C1", "C2", "C3");
+        assertThat(summary).contains("Row 3: ").contains("Row 4: ");
     }
 
     /** O texto calculado por uma fórmula chega com os espaços que ela produziu. */
@@ -450,6 +653,28 @@ class BlankFieldsPostgresTest {
     private static void assertEmailInUse(ThrowingCallable action) {
         assertThatExceptionOfType(BusinessRuleException.class).isThrownBy(action)
                 .satisfies(error -> assertThat(error.getMessageKey()).isEqualTo("reader.email.already-in-use"));
+    }
+
+    private static void assertPlainRowError(String summary) {
+        assertThat(summary).contains("Row 3: The row was not saved.")
+                .doesNotContain("Row 2: ").doesNotContain("Row 4: ")
+                .doesNotContainIgnoringCase("sql").doesNotContain("constraint").doesNotContain("value too long");
+    }
+
+    private static UserRequest staff(String email) {
+        return UserRequest.builder().email(email).password("chuva-de-papel-77").role(Role.LIBRARIAN).build();
+    }
+
+    private static String[] readerRow(String number, String cpf, String email) {
+        return new String[] {number, "Ada Lovelace", cpf, "", email};
+    }
+
+    private List<String> accounts() {
+        return jdbc.queryForList("SELECT email::text FROM app_user", String.class);
+    }
+
+    private List<String> copyCodes() {
+        return jdbc.queryForList("SELECT copy_code FROM book_copy ORDER BY copy_code", String.class);
     }
 
     private String readerWithClearedEmail(String number) {

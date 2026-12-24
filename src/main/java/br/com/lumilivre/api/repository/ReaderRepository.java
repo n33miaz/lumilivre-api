@@ -91,6 +91,9 @@ public interface ReaderRepository extends JpaRepository<Reader, UUID> {
     @Query("SELECT a.cpf FROM Reader a WHERE a.cpf IS NOT NULL")
     Set<String> findAllCpfs();
 
+    @Query("SELECT a.email FROM Reader a WHERE a.email IS NOT NULL")
+    List<String> findAllEmails();
+
     @Query("""
             SELECT a FROM Reader a
             LEFT JOIN FETCH a.course
