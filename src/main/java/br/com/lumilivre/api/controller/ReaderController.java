@@ -13,6 +13,9 @@ import br.com.lumilivre.api.dto.reader.ReaderSummaryResponse;
 import br.com.lumilivre.api.mapper.ReaderMapper;
 import br.com.lumilivre.api.security.CanAccessReader;
 import br.com.lumilivre.api.security.CustomUserDetails;
+import br.com.lumilivre.api.service.ReaderRecordsService;
+import br.com.lumilivre.api.service.ReaderRecordsService.AnonymizeConfirmation;
+import br.com.lumilivre.api.service.ReaderRecordsService.ReaderExport;
 import br.com.lumilivre.api.service.ReaderService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -49,6 +52,7 @@ public class ReaderController {
     private static final Set<String> STAFF_AUTHORITIES = Set.of("ROLE_ADMIN", "ROLE_LIBRARIAN");
 
     private final ReaderService readerService;
+    private final ReaderRecordsService readerRecordsService;
     private final ReaderMapper mapper;
 
     @GetMapping
@@ -163,6 +167,27 @@ public class ReaderController {
         return ResponseEntity.noContent()
                 .header("Content-Language", locale.toLanguageTag())
                 .build();
+    }
+
+    @GetMapping("/{registrationNumber}/export")
+    @Operation(operationId = "readers.export")
+    @CanAccessReader
+    public ResponseEntity<ReaderExport> export(
+            @PathVariable String registrationNumber,
+            Locale locale) {
+        return ResponseEntity.ok()
+                .header("Content-Language", locale.toLanguageTag())
+                .body(readerRecordsService.export(registrationNumber, locale));
+    }
+
+    @PostMapping("/{registrationNumber}/anonymize")
+    @Operation(operationId = "readers.anonymize")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<Void> anonymize(
+            @PathVariable String registrationNumber,
+            @RequestBody AnonymizeConfirmation confirmation) {
+        readerRecordsService.anonymize(registrationNumber, confirmation.registrationNumber());
+        return ResponseEntity.noContent().build();
     }
 
     @GetMapping("/ranking")

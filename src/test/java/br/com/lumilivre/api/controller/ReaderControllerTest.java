@@ -23,6 +23,7 @@ import br.com.lumilivre.api.security.CustomUserDetailsService;
 import br.com.lumilivre.api.security.JwtUtil;
 import br.com.lumilivre.api.security.ReaderAuthorizationService;
 import br.com.lumilivre.api.service.EnumLabelResolver;
+import br.com.lumilivre.api.service.ReaderRecordsService;
 import br.com.lumilivre.api.service.ReaderService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -44,6 +45,9 @@ class ReaderControllerTest {
 
     @MockBean
     private ReaderService readerService;
+
+    @MockBean
+    private ReaderRecordsService readerRecordsService;
 
     @MockBean
     private JwtUtil jwtUtil;
