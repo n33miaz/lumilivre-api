@@ -150,13 +150,16 @@ class ReaderAccountAccessTest {
     void anImportedAccountIsHeldAtFirstAccessUntilThePasswordChanges() throws Exception {
         reader.setPasswordHash(passwordEncoder.encode(OWN));
         reader.setMustChangePassword(false);
+        when(appUserRepository.requirePasswordChange(
+                reader.getId(), reader.getPasswordHash(), reader.getTokenVersion())).thenReturn(1);
 
         mockMvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"username\":\"" + OWN + "\",\"password\":\"" + OWN + "\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.initialPasswordChange").value(true));
 
-        verify(appUserRepository).save(reader);
+        verify(appUserRepository).requirePasswordChange(
+                reader.getId(), reader.getPasswordHash(), reader.getTokenVersion());
         // O filtro lê o servletPath, que o contêiner preenche e o MockMvc deixa vazio.
         mockMvc.perform(get("/api/readers/{number}", OWN).servletPath("/api/readers/" + OWN)
                         .header("Authorization", bearer(reader)))

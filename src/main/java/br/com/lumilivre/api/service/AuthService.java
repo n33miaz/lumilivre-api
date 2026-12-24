@@ -117,6 +117,11 @@ public class AuthService {
      * conta não tenha a flag (importada antes de a importação marcá-la). Grava em
      * vez de só avisar o cliente, porque o bloqueio do servidor lê a conta. Não
      * confunde com senha escolhida: a {@link PasswordPolicy} recusa a matrícula.
+     *
+     * <p>A conta foi lida fora de transação, antes do BCrypt: a escrita é
+     * condicional para não devolver ao banco uma cópia velha. Se a senha ou a
+     * geração de tokens mudou nesse meio-tempo, a senha conferida pode não valer
+     * mais e o login é recusado; quem tem a senha atual só precisa entrar de novo.
      */
     private void requirePasswordChangeIfStillInitial(AppUser appUser, String password) {
         if (appUser.getRole() != Role.READER
@@ -125,8 +130,12 @@ public class AuthService {
                 || !password.equals(appUser.getReader().getRegistrationNumber())) {
             return;
         }
+        int updated = appUserRepository.requirePasswordChange(
+                appUser.getId(), appUser.getPasswordHash(), appUser.getTokenVersion());
+        if (updated == 0) {
+            throw new BadCredentialsException("auth.login.error.invalid-credentials");
+        }
         appUser.setMustChangePassword(true);
-        appUserRepository.save(appUser);
     }
 
     /**
