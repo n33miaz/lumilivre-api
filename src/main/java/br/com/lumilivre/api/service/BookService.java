@@ -262,7 +262,12 @@ public class BookService {
     }
 
     public Page<BookListItemProjection> buscarPorTexto(String texto, Pageable pageable) {
-        return bookRepository.findLivrosParaListaAdmin(LISTA_ADMIN_SORT.sanitize(pageable));
+        String filtro = tratarString(texto);
+        if (filtro == null) {
+            return buscarParaListaAdmin(pageable);
+        }
+        return bookRepository.findLivrosParaListaAdminPorTexto(filtro,
+                LISTA_ADMIN_SORT.sanitizeWithTotalOrder(pageable, "title", "copyCode"));
     }
 
     @Cacheable(value = BOOK_COUNT)
@@ -325,6 +330,7 @@ public class BookService {
     @Transactional
     @Caching(evict = {
             @CacheEvict(value = MOBILE_CATALOG, allEntries = true),
+            @CacheEvict(value = BOOK_DETAIL, key = "#id")
     })
     public Book atualizar(UUID id, BookRequest request, MultipartFile file) {
         Book bookToUpdate = bookRepository.findById(id)
@@ -362,6 +368,7 @@ public class BookService {
     @Transactional
     @Caching(evict = {
             @CacheEvict(value = MOBILE_CATALOG, allEntries = true),
+            @CacheEvict(value = BOOK_DETAIL, key = "#id")
     })
     public void excluirLivroComExemplares(UUID id) {
         if (!bookRepository.existsById(id)) {

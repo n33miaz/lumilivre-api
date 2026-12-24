@@ -111,6 +111,36 @@ public interface BookRepository extends JpaRepository<Book, UUID> {
             """, countQuery = "SELECT COUNT(*) FROM book_copy", nativeQuery = true)
     Page<BookListItemProjection> findLivrosParaListaAdmin(Pageable pageable);
 
+    /**
+     * A mesma lista, filtrada por titulo, autor ou ISBN. {@code strpos} em vez de
+     * {@code LIKE} para que {@code %} e {@code _} digitados sejam texto comum.
+     */
+    @Query(value = """
+            SELECT
+                e.status AS status,
+                e.copy_code AS copyCode,
+                l.isbn AS isbn,
+                l.dewey_code AS deweyCode,
+                l.title AS title,
+                COALESCE((SELECT STRING_AGG(g.name, ', ') FROM genre g JOIN book_genre bg ON g.id = bg.genre_id WHERE bg.book_id = l.id), '') AS genre,
+                l.author AS author,
+                l.publisher AS publisher,
+                e.shelf_location AS physicalLocation
+            FROM book_copy e
+            JOIN book l ON e.book_id = l.id
+            WHERE strpos(lower(l.title), lower(:texto)) > 0
+               OR strpos(lower(l.author), lower(:texto)) > 0
+               OR strpos(lower(l.isbn), lower(:texto)) > 0
+            """, countQuery = """
+            SELECT COUNT(*)
+            FROM book_copy e
+            JOIN book l ON e.book_id = l.id
+            WHERE strpos(lower(l.title), lower(:texto)) > 0
+               OR strpos(lower(l.author), lower(:texto)) > 0
+               OR strpos(lower(l.isbn), lower(:texto)) > 0
+            """, nativeQuery = true)
+    Page<BookListItemProjection> findLivrosParaListaAdminPorTexto(@Param("texto") String texto, Pageable pageable);
+
     @Query("""
             SELECT new br.com.lumilivre.api.dto.book.BookGroupedResponse(
                 l.id,

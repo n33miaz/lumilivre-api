@@ -1,5 +1,7 @@
 package br.com.lumilivre.api.service;
 
+import static br.com.lumilivre.api.utils.TextUtils.blankToNull;
+
 import java.io.InputStream;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -146,20 +148,23 @@ public class ImportService {
                                 "import.error.cpf.already-exists", leitor.getCpf()));
                         continue;
                     }
-                    if (usuarioRepository.existsByEmail(leitor.getEmail())) {
+                    if (leitor.getEmail() != null && usuarioRepository.existsByEmail(leitor.getEmail())) {
                         logErros.add(new ErroImportacao(linhaNum,
                                 "import.error.email.already-linked", leitor.getEmail()));
                         continue;
                     }
 
-                    AppUser usuario = new AppUser();
-                    usuario.setEmail(leitor.getEmail());
-                    usuario.setPasswordHash(passwordEncoder.encode(leitor.getRegistrationNumber()));
-                    usuario.setRole(Role.READER);
-                    usuario.setReader(leitor);
-                    // Senha inicial = matrícula, como no cadastro manual → força troca no primeiro acesso.
-                    usuario.setMustChangePassword(true);
-                    leitor.setAppUser(usuario);
+                    // Como no cadastro manual: a conta de acesso exige e-mail.
+                    if (leitor.getEmail() != null) {
+                        AppUser usuario = new AppUser();
+                        usuario.setEmail(leitor.getEmail());
+                        usuario.setPasswordHash(passwordEncoder.encode(leitor.getRegistrationNumber()));
+                        usuario.setRole(Role.READER);
+                        usuario.setReader(leitor);
+                        // Senha inicial = matrícula, como no cadastro manual → força troca no primeiro acesso.
+                        usuario.setMustChangePassword(true);
+                        leitor.setAppUser(usuario);
+                    }
 
                     leitoresParaSalvar.add(leitor);
 
@@ -183,25 +188,25 @@ public class ImportService {
         leitor.setFullName(ExcelUtils.getString(row.getCell(headerMap.get("nome_completo"))));
         leitor.setCpf(normalizeNumber(ExcelUtils.getString(row.getCell(headerMap.get("cpf")))));
         leitor.setPhoneNumber(normalizeNumber(ExcelUtils.getString(row.getCell(headerMap.get("celular")))));
-        leitor.setEmail(ExcelUtils.getString(row.getCell(headerMap.get("email"))));
+        leitor.setEmail(blankToNull(ExcelUtils.getString(row.getCell(headerMap.get("email")))));
         leitor.setBirthDate(ExcelUtils.getLocalDate(row.getCell(headerMap.get("data_nascimento"))));
 
         leitor.setPostalCode(normalizeNumber(ExcelUtils.getString(row.getCell(headerMap.get("cep")))));
-        leitor.setStreet(ExcelUtils.getString(row.getCell(headerMap.get("logradouro"))));
-        leitor.setDistrict(ExcelUtils.getString(row.getCell(headerMap.get("bairro"))));
-        leitor.setCity(ExcelUtils.getString(row.getCell(headerMap.get("localidade"))));
-        leitor.setStateCode(ExcelUtils.getString(row.getCell(headerMap.get("uf"))));
+        leitor.setStreet(blankToNull(ExcelUtils.getString(row.getCell(headerMap.get("logradouro")))));
+        leitor.setDistrict(blankToNull(ExcelUtils.getString(row.getCell(headerMap.get("bairro")))));
+        leitor.setCity(blankToNull(ExcelUtils.getString(row.getCell(headerMap.get("localidade")))));
+        leitor.setStateCode(blankToNull(ExcelUtils.getString(row.getCell(headerMap.get("uf")))));
         leitor.setStreetNumber(ExcelUtils.getInteger(row.getCell(headerMap.get("numero_casa"))));
-        leitor.setAddressComplement(ExcelUtils.getString(row.getCell(headerMap.get("complemento"))));
+        leitor.setAddressComplement(blankToNull(ExcelUtils.getString(row.getCell(headerMap.get("complemento")))));
 
         Integer cursoId = ExcelUtils.getInteger(row.getCell(headerMap.get("curso_id")));
         Integer turnoId = ExcelUtils.getInteger(row.getCell(headerMap.get("turno_id")));
         Integer moduloId = ExcelUtils.getInteger(row.getCell(headerMap.get("modulo_id")));
 
         if (headerMap.containsKey("reader_category")) {
-            leitor.setReaderCategory(ExcelUtils.getString(row.getCell(headerMap.get("reader_category"))));
+            leitor.setReaderCategory(blankToNull(ExcelUtils.getString(row.getCell(headerMap.get("reader_category")))));
         } else if (headerMap.containsKey("categoria")) {
-            leitor.setReaderCategory(ExcelUtils.getString(row.getCell(headerMap.get("categoria"))));
+            leitor.setReaderCategory(blankToNull(ExcelUtils.getString(row.getCell(headerMap.get("categoria")))));
         }
 
         if (libraryType == LibraryType.SCHOOL
@@ -277,16 +282,16 @@ public class ImportService {
 
     private Book criarLivroFromRow(Row row, Map<String, Integer> headerMap, Locale locale) {
         Book livro = new Book();
-        livro.setIsbn(ExcelUtils.getString(row.getCell(headerMap.get("isbn"))));
+        livro.setIsbn(blankToNull(ExcelUtils.getString(row.getCell(headerMap.get("isbn")))));
         livro.setTitle(ExcelUtils.getString(row.getCell(headerMap.get("nome"))));
-        livro.setAuthor(ExcelUtils.getString(row.getCell(headerMap.get("autor"))));
+        livro.setAuthor(blankToNull(ExcelUtils.getString(row.getCell(headerMap.get("autor")))));
         livro.setPublisher(ExcelUtils.getString(row.getCell(headerMap.get("editora"))));
         livro.setPublicationDate(ExcelUtils.getLocalDate(row.getCell(headerMap.get("data_lancamento"))));
         livro.setPageCount(ExcelUtils.getInteger(row.getCell(headerMap.get("numero_paginas"))));
-        livro.setEdition(ExcelUtils.getString(row.getCell(headerMap.get("edicao"))));
+        livro.setEdition(blankToNull(ExcelUtils.getString(row.getCell(headerMap.get("edicao")))));
         livro.setVolume(ExcelUtils.getInteger(row.getCell(headerMap.get("volume"))));
-        livro.setSynopsis(ExcelUtils.getString(row.getCell(headerMap.get("sinopse"))));
-        livro.setCoverUrl(ExcelUtils.getString(row.getCell(headerMap.get("imagem"))));
+        livro.setSynopsis(blankToNull(ExcelUtils.getString(row.getCell(headerMap.get("sinopse")))));
+        livro.setCoverUrl(blankToNull(ExcelUtils.getString(row.getCell(headerMap.get("imagem")))));
 
         livro.setAgeRating(ExcelUtils.getEnum(row.getCell(headerMap.get("classificacao_etaria")),
                 AgeRating.class, AgeRating.GENERAL));
@@ -423,7 +428,7 @@ public class ImportService {
     }
 
     private String normalizeNumber(String val) {
-        return val == null ? null : val.replaceAll("\\D", "");
+        return val == null ? null : blankToNull(val.replaceAll("\\D", ""));
     }
 
     private String gerarResumo(String entityKey, int salvos, List<ErroImportacao> erros, Locale locale) {
