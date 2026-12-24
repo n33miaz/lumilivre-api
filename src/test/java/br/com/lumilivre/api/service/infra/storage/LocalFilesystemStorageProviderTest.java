@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -39,6 +40,38 @@ class LocalFilesystemStorageProviderTest {
         // Verifica arquivo no disco
         Path bucketDir = tempDir.resolve("covers");
         assertThat(Files.list(bucketDir).count()).isEqualTo(1);
+    }
+
+    @Test
+    void uploadStoresOnlyThePicture() throws Exception {
+        byte[] photo = TestPictures.jpegWith(TestPictures.segment(0xFE, "note".getBytes()));
+
+        provider.upload(new MockMultipartFile("file", "photo.jpg", "image/jpeg", photo), StorageBucket.AVATARS);
+
+        assertThat(storedIn("avatars")).isEqualTo(TestPictures.image("jpg"));
+    }
+
+    @Test
+    void uploadRejectsACutPictureAndStoresNothing() throws Exception {
+        byte[] cut = Arrays.copyOf(TestPictures.image("jpg"), 200);
+
+        assertThatThrownBy(() -> provider.upload(
+                new MockMultipartFile("file", "photo.jpg", "image/jpeg", cut), StorageBucket.AVATARS))
+                .isInstanceOf(StorageException.class)
+                .hasMessageContaining("image");
+
+        try (var files = Files.walk(tempDir)) {
+            assertThat(files.filter(Files::isRegularFile)).isEmpty();
+        }
+    }
+
+    @Test
+    void uploadStoresAThesisAsSent() throws Exception {
+        byte[] pdf = "%PDF-1.7 content".getBytes();
+
+        provider.upload(new MockMultipartFile("file", "tcc.pdf", "application/pdf", pdf), StorageBucket.THESES);
+
+        assertThat(storedIn("theses")).isEqualTo(pdf);
     }
 
     @Test
@@ -79,5 +112,11 @@ class LocalFilesystemStorageProviderTest {
     @Test
     void nameIsLocal() {
         assertThat(provider.name()).isEqualTo("local");
+    }
+
+    private byte[] storedIn(String folder) throws Exception {
+        try (var files = Files.list(tempDir.resolve(folder))) {
+            return Files.readAllBytes(files.findFirst().orElseThrow());
+        }
     }
 }

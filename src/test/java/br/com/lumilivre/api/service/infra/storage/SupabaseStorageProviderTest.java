@@ -14,9 +14,13 @@ import java.net.Socket;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Flow;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -31,9 +35,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 class SupabaseStorageProviderTest {
 
-    // Assinatura PNG válida (a validação agora é por magic bytes).
-    private static final byte[] PNG_BYTES = {
-            (byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x00 };
+    private static final byte[] PNG_BYTES = TestPictures.image("png");
 
     private static final String OWN_NAME = "0b8f7f5e-6f0b-4c43-9b55-3f1a2f0c9d11_photo.png";
     private static final String OWN_FILE =
@@ -69,6 +71,31 @@ class SupabaseStorageProviderTest {
         assertThat(url)
                 .startsWith("http://supabase.test/storage/v1/object/public/covers/covers/")
                 .endsWith("_capa.png");
+    }
+
+    @Test
+    void uploadSendsOnlyThePicture() throws Exception {
+        byte[] photo = TestPictures.jpegWith(TestPictures.segment(0xFE, "note".getBytes()));
+
+        assertSent(photo, StorageBucket.AVATARS, "image/jpeg", TestPictures.image("jpg"));
+    }
+
+    @Test
+    void uploadSendsAThesisAsReceived() throws Exception {
+        byte[] pdf = "%PDF-1.7 content".getBytes();
+
+        assertSent(pdf, StorageBucket.THESES, "application/pdf", pdf);
+    }
+
+    @Test
+    void uploadRejectsACutPicture() {
+        MockMultipartFile cut = new MockMultipartFile(
+                "file", "capa.png", "image/png", Arrays.copyOf(PNG_BYTES, PNG_BYTES.length - 1));
+
+        assertThatThrownBy(() -> provider.upload(cut, StorageBucket.COVERS))
+                .isInstanceOf(StorageException.class)
+                .hasMessageContaining("image");
+        verifyNoInteractions(httpClient);
     }
 
     @Test
@@ -223,6 +250,41 @@ class SupabaseStorageProviderTest {
         provider.delete(url, StorageBucket.AVATARS);
 
         verifyNoInteractions(httpClient);
+    }
+
+    private void assertSent(byte[] received, StorageBucket bucket, String type, byte[] sent) throws Exception {
+        stubResponse(200, "");
+
+        provider.upload(new MockMultipartFile("file", "file", null, received), bucket);
+
+        ArgumentCaptor<HttpRequest> captor = ArgumentCaptor.forClass(HttpRequest.class);
+        verify(httpClient).sendAsync(captor.capture(), any(HttpResponse.BodyHandler.class));
+        HttpRequest request = captor.getValue();
+        assertThat(request.headers().firstValue("Content-Type")).contains(type);
+        assertThat(request.bodyPublisher().orElseThrow().contentLength()).isEqualTo(sent.length);
+        HttpResponse.BodySubscriber<byte[]> body = HttpResponse.BodySubscribers.ofByteArray();
+        request.bodyPublisher().orElseThrow().subscribe(new Flow.Subscriber<ByteBuffer>() {
+            @Override
+            public void onSubscribe(Flow.Subscription subscription) {
+                body.onSubscribe(subscription);
+            }
+
+            @Override
+            public void onNext(ByteBuffer item) {
+                body.onNext(List.of(item));
+            }
+
+            @Override
+            public void onError(Throwable error) {
+                body.onError(error);
+            }
+
+            @Override
+            public void onComplete() {
+                body.onComplete();
+            }
+        });
+        assertThat(body.getBody().toCompletableFuture().join()).isEqualTo(sent);
     }
 
     private void httpClientAnswersAgain() throws Exception {

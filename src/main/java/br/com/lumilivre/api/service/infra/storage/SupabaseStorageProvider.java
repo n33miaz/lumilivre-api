@@ -79,6 +79,7 @@ public class SupabaseStorageProvider implements StorageProvider {
         // do cliente, e devolve um tipo seguro fixo. SVG/HTML sao rejeitados
         // (evita stored XSS servido pela origem do storage).
         String safeContentType = validateAndDetect(bytes, bucket);
+        byte[] stored = PictureOnly.of(bytes, bucket);
 
         // Só caracteres seguros em URL: o mesmo nome serve ao envio e ao endereço público.
         String objectName = StoredObject.newName(file.getOriginalFilename());
@@ -86,7 +87,7 @@ public class SupabaseStorageProvider implements StorageProvider {
         HttpResponse<String> response = send(request(bucket, objectName)
                 .header("Content-Type", safeContentType)
                 .header("X-Content-Type-Options", "nosniff")
-                .PUT(HttpRequest.BodyPublishers.ofByteArray(bytes))
+                .PUT(HttpRequest.BodyPublishers.ofByteArray(stored))
                 .build());
 
         if (response.statusCode() != 200 && response.statusCode() != 201) {
@@ -152,8 +153,7 @@ public class SupabaseStorageProvider implements StorageProvider {
         switch (bucket) {
             case COVERS, AVATARS -> {
                 if (sniffed == null || !sniffed.startsWith("image/")) {
-                    throw new StorageException(
-                            "Only raster image files (PNG, JPEG, WEBP, GIF) are allowed. SVG is not accepted.");
+                    throw PictureOnly.invalidImage();
                 }
                 return sniffed;
             }

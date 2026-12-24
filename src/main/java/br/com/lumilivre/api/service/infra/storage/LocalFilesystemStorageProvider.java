@@ -44,11 +44,12 @@ public class LocalFilesystemStorageProvider implements StorageProvider {
             throw new StorageException("The file is empty.");
         }
         try {
+            byte[] stored = PictureOnly.of(file.getBytes(), bucket);
             Path bucketDir = Paths.get(baseDir, bucket.folder());
             Files.createDirectories(bucketDir);
             String objectName = StoredObject.newName(file.getOriginalFilename());
             Path target = bucketDir.resolve(objectName);
-            file.transferTo(target.toFile());
+            Files.write(target, stored);
             String url = folderUrl(bucket) + objectName;
             log.debug("Local storage upload bucket={} path={} url={}", bucket, target, url);
             return url;
