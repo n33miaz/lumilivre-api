@@ -62,3 +62,25 @@ jobs:
           name: lumilivre-api-jar
           path: target/*.jar
           if-no-files-found: error
+
+  ci-ok:
+    # Single check for the merge path: green only when every job above succeeded.
+    # A job added to this file also goes into `needs`.
+    name: ci-ok
+    if: always()
+    needs: [secrets-scan, test-and-package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Summarize
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: $RESULTS"
+          for result in $RESULTS; do
+            if [ "$result" != success ]; then
+              echo "::error::a needed job did not succeed."
+              exit 1
+            fi
+          done
