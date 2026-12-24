@@ -137,7 +137,7 @@ ON CONFLICT (registration_number) DO UPDATE SET
 --   admin      / admin
 --   librarian  / librarian     (e librarian2 / librarian)
 --   studant    / 2024001       (o login historico do leitor 2024001)
---   2024002..2024008 e 2024017 / matricula igual
+--   2024002..2024008 e 2024017 / leitura-demo
 -- Os hashes sao literais gerados uma vez, fora daqui: calcular BCrypt em tempo
 -- de seed daria hash novo a cada re-execucao e o arquivo deixaria de ser
 -- deterministico. Contas de leitor adicionais ficam na secao de evidencia, no
@@ -987,6 +987,9 @@ ON CONFLICT (id) DO UPDATE SET
 --   2024008 -> active = FALSE (desligamento: o aluno saiu da escola)
 --   2024017 -> penalidade ja vencida. Precisa de conta porque o app ja bloqueou
 --              esse caso por engano uma vez; sem login nao da para verificar
+-- A senha das oito e 'leitura-demo', e nao a matricula: quem entra com a matricula
+-- esta no primeiro acesso, e a API so libera escrita depois da troca. Esse caso ja
+-- e o do 2024001; aqui a troca esconderia o que cada conta existe para mostrar.
 -- Nenhuma conta ADMIN entra desativada: o servico barra, mas o seed escreve
 -- direto no banco e passaria por cima da regra, deixando o ambiente sem admin.
 --
@@ -998,28 +1001,28 @@ INSERT INTO app_user (id, email, password_hash, role, reader_id, preferred_local
                       must_change_password, guided_tour_completed, active, locked)
 VALUES
     ('00000000-0000-4000-8000-000000001005'::uuid, '2024002',
-        '$2a$10$oeutppeLYTdP9G0bYnQxDuCzW0rEN26tbrXQ5SFXOR8pSexB2PhlO',
+        '$2a$10$HZGvPRJKkg2TJr0JcWX4Zeu924PRuyPkUXoLS8mNqbYZOM9evyuxS',
         'READER', '00000000-0000-4000-8000-000000002402'::uuid, 'en-US', FALSE, TRUE,  TRUE,  FALSE),
     ('00000000-0000-4000-8000-000000001006'::uuid, '2024003',
-        '$2a$10$8Kn69W0922rHcjjwDT2F8O8jWt4JSkuhc1819KGXKDta/eW/G9oD2',
+        '$2a$10$BVS3W84tnykilDpF8nimzuz66PwxjQ1Lu6QDZblOdlfOx/lFcdaxq',
         'READER', '00000000-0000-4000-8000-000000002403'::uuid, 'es',    FALSE, TRUE,  TRUE,  FALSE),
     ('00000000-0000-4000-8000-000000001007'::uuid, '2024004',
-        '$2a$10$cQpHZypK8Gq.TiDEK1HEYO/I4mpxCICLedZUVZixDC0cve2Sl7Sc.',
+        '$2a$10$gnxn2O8Bsj1gpJtnF.shrOLI.PT4aFurw7COUmVJ5MPZOog/cOs7S',
         'READER', '00000000-0000-4000-8000-000000002404'::uuid, 'zh',    FALSE, FALSE, TRUE,  FALSE),
     ('00000000-0000-4000-8000-000000001008'::uuid, '2024005',
-        '$2a$10$BZKL8duF8VhXy6Kju7cxIO4id1HOW3zCoHgEOpVfEo5b0Q9oqLBAe',
+        '$2a$10$9aQb6o5f.wE/DbZVKFAaleo90ymy3HNBYXoBvJE8sdmdPwONJbbiG',
         'READER', '00000000-0000-4000-8000-000000002405'::uuid, 'hi',    FALSE, TRUE,  TRUE,  FALSE),
     ('00000000-0000-4000-8000-000000001009'::uuid, '2024006',
-        '$2a$10$Qoiw4Huyf6LZp5cEqxjR/uKzPaPCCw54ftGmR8E3xVzqk1NsjDleC',
+        '$2a$10$QTzH/VyTRLXOvcySO1jlWOwdQiRKf0Dsfnt6KFZAFQBBstH/C9jZG',
         'READER', '00000000-0000-4000-8000-000000002406'::uuid, 'pt-BR', FALSE, TRUE,  TRUE,  TRUE),
     ('00000000-0000-4000-8000-000000001010'::uuid, '2024007',
-        '$2a$10$2ukUpoLTFo1clbDH5klyBO0.aAwChh2RCKpnBY4A8Dp4S8Xui0kSi',
+        '$2a$10$i/Wa/5WciGepvapc5DcK6uer8PhfBEcXL8szl7aCTHQJZOMwr64QK',
         'READER', '00000000-0000-4000-8000-000000002407'::uuid, 'pt-BR', FALSE, TRUE,  TRUE,  FALSE),
     ('00000000-0000-4000-8000-000000001011'::uuid, '2024008',
-        '$2a$10$3G5mqGKEhabnhv5CuCehUu9fszqhMr9ybgRn..Slu34wQi767Xa.O',
+        '$2a$10$QjSaQQGAGg6OC2KgRshWcuTUbbSTCHskJ.mHA15Oc0oKABr5G5nOS',
         'READER', '00000000-0000-4000-8000-000000002408'::uuid, 'pt-BR', FALSE, TRUE,  FALSE, FALSE),
     ('00000000-0000-4000-8000-000000001012'::uuid, '2024017',
-        '$2a$10$/XecuPYWoVaMkCm8ARkMuOE2/WjqX2Fi4H0sC.K9TPyo6p5X0AYEK',
+        '$2a$10$L8aqLcNwJSiC6hfCGjbMzeKYhqz5A5NcMtGVdQW5tlDeBVqHxBVRK',
         'READER', '00000000-0000-4000-8000-000000002417'::uuid, 'pt-BR', FALSE, TRUE,  TRUE,  FALSE)
 ON CONFLICT (email) DO UPDATE SET
     password_hash         = EXCLUDED.password_hash,

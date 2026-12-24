@@ -62,6 +62,21 @@ class LocalFilesystemStorageProviderTest {
     }
 
     @Test
+    void deleteRemovesOnlyFilesCreatedByUpload() throws Exception {
+        String url = provider.upload(new MockMultipartFile(
+                "file", "photo.png", "image/png", "x".getBytes()), StorageBucket.AVATARS);
+        Path other = Files.writeString(tempDir.resolve("avatars").resolve("logo.png"), "x");
+
+        provider.delete("http://localhost:8080/storage/avatars/logo.png", StorageBucket.AVATARS);
+        provider.delete("http://localhost:8080/storage/avatars/../avatars/logo.png", StorageBucket.AVATARS);
+        provider.delete(url, StorageBucket.AVATARS);
+
+        try (var files = Files.list(tempDir.resolve("avatars"))) {
+            assertThat(files).containsExactly(other);
+        }
+    }
+
+    @Test
     void nameIsLocal() {
         assertThat(provider.name()).isEqualTo("local");
     }

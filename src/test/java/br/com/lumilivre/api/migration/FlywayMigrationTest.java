@@ -10,6 +10,7 @@ import org.flywaydb.core.api.FlywayException;
 import org.flywaydb.core.api.MigrationVersion;
 import org.flywaydb.core.api.output.MigrateResult;
 import org.junit.jupiter.api.Test;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -54,8 +55,8 @@ class FlywayMigrationTest {
                 .isTrue();
 
         assertThat(result.migrationsExecuted)
-                .as("Must apply the whole baseline (V1..V10)")
-                .isGreaterThanOrEqualTo(10);
+                .as("Must apply the whole baseline (V1..V11)")
+                .isGreaterThanOrEqualTo(11);
 
         assertThat(result.warnings)
                 .as("No warnings expected on a fresh database")
@@ -89,7 +90,7 @@ class FlywayMigrationTest {
         Flyway upToPrevious = Flyway.configure()
                 .dataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())
                 .locations("classpath:db/migration")
-                .target(MigrationVersion.fromVersion("9"))
+                .target(MigrationVersion.fromVersion("10"))
                 .cleanDisabled(false)
                 .load();
 
@@ -206,6 +207,41 @@ class FlywayMigrationTest {
         assertThat(metric("overdue_loans")).isEqualTo(7);
         assertThat(metric("pending_requests")).isEqualTo(5);
         assertThat(metric("avg_return_days")).isGreaterThan(0);
+    }
+
+    /**
+     * Conta de leitor cuja senha é a própria matrícula entra em primeiro acesso no
+     * login. No seed isso só pode acontecer com quem já nasce marcado; as outras
+     * existem para demonstrar empréstimo, penalidade e bloqueio, e precisam entrar.
+     */
+    @Test
+    void demo_reader_accounts_outside_first_access_do_not_use_the_registration_number() throws Exception {
+        Flyway flyway = Flyway.configure()
+                .dataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())
+                .locations("classpath:db/migration", "classpath:db/seed")
+                .cleanDisabled(false)
+                .load();
+        flyway.clean();
+        flyway.migrate();
+
+        BCryptPasswordEncoder encoder = new BCryptPasswordEncoder();
+        int ready = 0;
+        try (var connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var rows = connection.createStatement().executeQuery(
+                     "SELECT r.registration_number, u.password_hash, u.must_change_password "
+                             + "FROM app_user u JOIN reader r ON r.id = u.reader_id")) {
+            while (rows.next()) {
+                String number = rows.getString(1);
+                boolean initial = encoder.matches(number, rows.getString(2));
+                assertThat(initial).as("initial password of %s", number).isEqualTo(rows.getBoolean(3));
+                if (!initial) {
+                    assertThat(encoder.matches("leitura-demo", rows.getString(2))).as(number).isTrue();
+                    ready++;
+                }
+            }
+        }
+        assertThat(ready).isEqualTo(8);
     }
 
     /**

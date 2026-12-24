@@ -4,7 +4,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.util.UUID;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -47,15 +46,31 @@ public class LocalFilesystemStorageProvider implements StorageProvider {
         try {
             Path bucketDir = Paths.get(baseDir, bucket.folder());
             Files.createDirectories(bucketDir);
-            String original = file.getOriginalFilename() == null ? "upload" : file.getOriginalFilename();
-            String objectName = UUID.randomUUID() + "_" + original.replaceAll("[^A-Za-z0-9._-]", "_");
+            String objectName = StoredObject.newName(file.getOriginalFilename());
             Path target = bucketDir.resolve(objectName);
             file.transferTo(target.toFile());
-            String url = publicUrl + "/" + bucket.folder() + "/" + objectName;
+            String url = folderUrl(bucket) + objectName;
             log.debug("Local storage upload bucket={} path={} url={}", bucket, target, url);
             return url;
         } catch (IOException e) {
             throw new StorageException("Local filesystem upload failed: " + e.getMessage(), e);
         }
+    }
+
+    @Override
+    public void delete(String url, StorageBucket bucket) {
+        String objectName = StoredObject.nameIn(url, folderUrl(bucket)).orElse(null);
+        if (objectName == null) {
+            return;
+        }
+        try {
+            Files.deleteIfExists(Paths.get(baseDir, bucket.folder(), objectName));
+        } catch (IOException e) {
+            throw new StorageException("Local filesystem removal failed: " + e.getMessage(), e);
+        }
+    }
+
+    private String folderUrl(StorageBucket bucket) {
+        return publicUrl + "/" + bucket.folder() + "/";
     }
 }

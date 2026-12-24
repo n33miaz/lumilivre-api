@@ -5,6 +5,8 @@ import java.time.OffsetDateTime;
 import java.util.UUID;
 
 import br.com.lumilivre.api.enums.PenaltyCode;
+import org.hibernate.annotations.DynamicUpdate;
+
 import jakarta.persistence.CascadeType;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -26,6 +28,9 @@ import lombok.EqualsAndHashCode;
 import lombok.NoArgsConstructor;
 import lombok.ToString;
 
+// Grava só as colunas alteradas: um cadastro aberto durante a troca da foto não
+// pode devolver o endereço da foto anterior, que já saiu do storage.
+@DynamicUpdate
 @Entity(name = "Reader")
 @Table(name = "reader")
 @Data

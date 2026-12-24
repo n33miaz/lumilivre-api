@@ -63,6 +63,11 @@ public class RateLimitProperties {
     @NotNull
     private Bucket interestWrite = new Bucket(120, Duration.ofMinutes(1));
 
+    /** Envio da foto do leitor: até 10 MB por requisição, repassados ao storage. */
+    @Valid
+    @NotNull
+    private Bucket avatarWrite = new Bucket(30, Duration.ofMinutes(1));
+
     /** Trava por conta, que é o que sobra quando o atacante troca de IP. */
     @Valid
     @NotNull

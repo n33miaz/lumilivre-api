@@ -2,14 +2,14 @@ package br.com.lumilivre.api.service.infra.storage;
 
 import java.io.IOException;
 import java.net.URI;
-import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
-import java.util.EnumMap;
-import java.util.Map;
-import java.util.UUID;
+import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -32,8 +32,6 @@ public class SupabaseStorageProvider implements StorageProvider {
 
     private static final Logger log = LoggerFactory.getLogger(SupabaseStorageProvider.class);
 
-    private final Map<StorageBucket, String> bucketNames = new EnumMap<>(StorageBucket.class);
-
     @Value("${supabase.url}")
     private String supabaseUrl;
 
@@ -49,7 +47,15 @@ public class SupabaseStorageProvider implements StorageProvider {
     @Value("${supabase.bucket.avatars:avatars}")
     private String bucketAvatars;
 
-    private final HttpClient client = HttpClient.newHttpClient();
+    private final HttpClient client;
+    private final Duration readTimeout;
+
+    public SupabaseStorageProvider(
+            @Value("${lumilivre.storage.connect-timeout:5s}") Duration connectTimeout,
+            @Value("${lumilivre.storage.read-timeout:30s}") Duration readTimeout) {
+        this.client = HttpClient.newBuilder().connectTimeout(connectTimeout).build();
+        this.readTimeout = readTimeout;
+    }
 
     @Override
     public String name() {
@@ -74,34 +80,64 @@ public class SupabaseStorageProvider implements StorageProvider {
         // (evita stored XSS servido pela origem do storage).
         String safeContentType = validateAndDetect(bytes, bucket);
 
-        String bucketName = bucketName(bucket);
-        String folderName = bucket.folder();
-        String originalFileName = file.getOriginalFilename() == null ? "upload" : file.getOriginalFilename();
-        String safeFileName = originalFileName.replaceAll("[^A-Za-z0-9._-]", "_");
-        String objectName = UUID.randomUUID() + "_" + safeFileName;
-        String objectPath = folderName + "/" + objectName;
+        // Só caracteres seguros em URL: o mesmo nome serve ao envio e ao endereço público.
+        String objectName = StoredObject.newName(file.getOriginalFilename());
 
-        try {
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(supabaseUrl + "/storage/v1/object/" + bucketName + "/" + objectPath))
-                    .header("apikey", supabaseKey)
-                    .header("Authorization", "Bearer " + supabaseKey)
-                    .header("Content-Type", safeContentType)
-                    .header("X-Content-Type-Options", "nosniff")
-                    .PUT(HttpRequest.BodyPublishers.ofByteArray(bytes))
-                    .build();
+        HttpResponse<String> response = send(request(bucket, objectName)
+                .header("Content-Type", safeContentType)
+                .header("X-Content-Type-Options", "nosniff")
+                .PUT(HttpRequest.BodyPublishers.ofByteArray(bytes))
+                .build());
 
-            HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
-
-            if (response.statusCode() == 200 || response.statusCode() == 201) {
-                String encoded = folderName + "/" + URLEncoder.encode(objectName, StandardCharsets.UTF_8)
-                        .replace("+", "%20");
-                return supabaseUrl + "/storage/v1/object/public/" + bucketName + "/" + encoded;
-            }
+        if (response.statusCode() != 200 && response.statusCode() != 201) {
             throw new StorageException("Supabase upload failed: " + response.statusCode() + " - " + response.body());
-        } catch (IOException | InterruptedException e) {
+        }
+        return publicFolderUrl(bucket) + objectName;
+    }
+
+    /** Fora do circuit breaker: falha de limpeza não pode suspender os envios. */
+    @Override
+    public void delete(String url, StorageBucket bucket) {
+        String objectName = StoredObject.nameIn(url, publicFolderUrl(bucket)).orElse(null);
+        if (objectName == null) {
+            return;
+        }
+        HttpResponse<String> response = send(request(bucket, objectName).DELETE().build());
+        if (response.statusCode() / 100 != 2) {
+            throw new StorageException("Supabase removal failed: " + response.statusCode() + " - " + response.body());
+        }
+    }
+
+    private HttpRequest.Builder request(StorageBucket bucket, String objectName) {
+        return HttpRequest.newBuilder()
+                .uri(URI.create(supabaseUrl + "/storage/v1/object/" + bucketName(bucket) + "/"
+                        + bucket.folder() + "/" + objectName))
+                .header("apikey", supabaseKey)
+                .header("Authorization", "Bearer " + supabaseKey);
+    }
+
+    private String publicFolderUrl(StorageBucket bucket) {
+        return supabaseUrl + "/storage/v1/object/public/" + bucketName(bucket) + "/" + bucket.folder() + "/";
+    }
+
+    /**
+     * O prazo cobre a resposta inteira. O {@code timeout} do {@link HttpRequest}
+     * só vai até os cabeçalhos: um corpo que nunca termina prenderia a thread.
+     */
+    private HttpResponse<String> send(HttpRequest request) {
+        CompletableFuture<HttpResponse<String>> pending =
+                client.sendAsync(request, HttpResponse.BodyHandlers.ofString());
+        try {
+            return pending.get(readTimeout.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            pending.cancel(true);
+            throw new StorageException("Supabase did not answer within " + readTimeout, e);
+        } catch (ExecutionException e) {
+            throw new StorageException("Supabase request error: " + e.getCause().getMessage(), e.getCause());
+        } catch (InterruptedException e) {
+            pending.cancel(true);
             Thread.currentThread().interrupt();
-            throw new StorageException("Supabase upload error: " + e.getMessage(), e);
+            throw new StorageException("Supabase request interrupted", e);
         }
     }
 
@@ -155,12 +191,11 @@ public class SupabaseStorageProvider implements StorageProvider {
     }
 
     private String bucketName(StorageBucket bucket) {
-        if (bucketNames.isEmpty()) {
-            bucketNames.put(StorageBucket.COVERS, bucketCapas);
-            bucketNames.put(StorageBucket.THESES, bucketTccs);
-            bucketNames.put(StorageBucket.AVATARS, bucketAvatars);
-        }
-        return bucketNames.get(bucket);
+        return switch (bucket) {
+            case COVERS -> bucketCapas;
+            case THESES -> bucketTccs;
+            case AVATARS -> bucketAvatars;
+        };
     }
 
     @SuppressWarnings("unused")

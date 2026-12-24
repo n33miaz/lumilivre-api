@@ -40,6 +40,9 @@ class RateLimitPropertiesTest {
         assertThat(properties.getInterestWrite().getCapacity()).isEqualTo(120);
         assertThat(properties.getInterestWrite().getWindow()).isEqualTo(Duration.ofMinutes(1));
 
+        assertThat(properties.getAvatarWrite().getCapacity()).isEqualTo(30);
+        assertThat(properties.getAvatarWrite().getWindow()).isEqualTo(Duration.ofMinutes(1));
+
         assertThat(properties.getAccountLock().getMaxAttempts()).isEqualTo(5);
         assertThat(properties.getAccountLock().getWindow()).isEqualTo(Duration.ofMinutes(15));
         assertThat(properties.getAccountLock().getLockDuration()).isEqualTo(Duration.ofMinutes(15));

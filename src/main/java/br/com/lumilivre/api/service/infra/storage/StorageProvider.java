@@ -29,4 +29,13 @@ public interface StorageProvider {
      * @throws StorageException quando o upload falha ou o conteúdo é inválido.
      */
     String upload(MultipartFile file, StorageBucket bucket);
+
+    /**
+     * Remove o arquivo de {@code url}, desde que {@link #upload} o tenha criado
+     * neste {@code bucket}. Qualquer outro endereço (externo, de outro bucket,
+     * nulo) é ignorado.
+     *
+     * @throws StorageException quando a remoção falha.
+     */
+    void delete(String url, StorageBucket bucket);
 }

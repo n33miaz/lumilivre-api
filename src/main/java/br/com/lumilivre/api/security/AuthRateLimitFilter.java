@@ -56,6 +56,10 @@ import lombok.RequiredArgsConstructor;
  * um aluno com script deixaria a turma inteira sem catálogo. Balde separado
  * transforma isso em "ele mesmo para de marcar interesse".
  *
+ * <p><b>Foto do leitor</b> ({@code POST /api/readers/{matrícula}/avatar}): 30 por
+ * minuto, em balde próprio. Folga para a equipe fotografar uma turma; corta o laço
+ * que ocuparia threads e storage com arquivos grandes.
+ *
  * <p>Retorna HTTP 429 com {@code Retry-After} ao estourar o balde do grupo.
  */
 @Component
@@ -72,6 +76,7 @@ public class AuthRateLimitFilter extends OncePerRequestFilter {
     private static final String GROUP_VALIDATE_TOKEN = "validate-token";
     private static final String GROUP_PUBLIC_READ = "public-read";
     private static final String GROUP_INTEREST_WRITE = "interest-write";
+    private static final String GROUP_AVATAR_WRITE = "avatar-write";
 
     // Teto de baldes para evitar crescimento ilimitado do mapa (DoS de memória).
     private static final int MAX_BUCKETS = 50_000;
@@ -141,6 +146,10 @@ public class AuthRateLimitFilter extends OncePerRequestFilter {
         if (path.startsWith("/api/books/") && path.endsWith("/interest")) {
             return GROUP_INTEREST_WRITE;
         }
+        if ("POST".equals(request.getMethod())
+                && path.startsWith("/api/readers/") && path.endsWith("/avatar")) {
+            return GROUP_AVATAR_WRITE;
+        }
         if (path.startsWith("/api/books")
                 || "/api/settings/public".equals(path)
                 || "/api/app-version".equals(path)) {
@@ -194,6 +203,7 @@ public class AuthRateLimitFilter extends OncePerRequestFilter {
         return switch (group) {
             case GROUP_PUBLIC_READ -> properties.getPublicRead();
             case GROUP_INTEREST_WRITE -> properties.getInterestWrite();
+            case GROUP_AVATAR_WRITE -> properties.getAvatarWrite();
             case GROUP_VALIDATE_TOKEN -> properties.getValidateToken();
             default -> properties.getAuth();
         };

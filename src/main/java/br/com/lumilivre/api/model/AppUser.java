@@ -16,6 +16,7 @@ import jakarta.persistence.OneToOne;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
+import jakarta.persistence.Version;
 import jakarta.validation.constraints.NotNull;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -85,6 +86,15 @@ public class AppUser {
     @Column(name = "token_version", nullable = false)
     @Builder.Default
     private Integer tokenVersion = 0;
+
+    /**
+     * Versão da linha: o Hibernate regrava a conta inteira, então quem leu uma
+     * versão que já não é a atual tem a escrita recusada em vez de devolver ao
+     * banco senha, bloqueio ou geração de tokens antigos.
+     */
+    @Version
+    @Column(name = "row_version", nullable = false)
+    private Long rowVersion;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private OffsetDateTime createdAt;

@@ -19,6 +19,7 @@ import br.com.lumilivre.api.config.MessageResolver;
 import br.com.lumilivre.api.domain.policy.PasswordPolicy;
 import br.com.lumilivre.api.dto.auth.LoginResponse;
 import br.com.lumilivre.api.dto.auth.ResetPasswordTokenRequest;
+import br.com.lumilivre.api.enums.Role;
 import br.com.lumilivre.api.exception.custom.BusinessRuleException;
 import br.com.lumilivre.api.exception.custom.ResourceNotFoundException;
 import br.com.lumilivre.api.model.AppUser;
@@ -102,11 +103,39 @@ public class AuthService {
 
         loginAttemptService.recordSuccess(username);
 
-        // A "primeira senha" agora vem de uma flag persistida, não de
-        // comparação de string (que quebrava se a nova senha coincidisse com a matrícula).
+        requirePasswordChangeIfStillInitial(appUser, password);
+
+        // A "primeira senha" vem da flag persistida, a mesma que o
+        // MustChangePasswordFilter lê a cada requisição.
         boolean isInitialPassword = Boolean.TRUE.equals(appUser.getMustChangePassword());
 
         return new AuthenticatedLogin(appUser, issueToken(appUser), isInitialPassword);
+    }
+
+    /**
+     * Leitor que ainda entra com a matrícula está no primeiro acesso, mesmo que a
+     * conta não tenha a flag (importada antes de a importação marcá-la). Grava em
+     * vez de só avisar o cliente, porque o bloqueio do servidor lê a conta. Não
+     * confunde com senha escolhida: a {@link PasswordPolicy} recusa a matrícula.
+     *
+     * <p>A conta foi lida fora de transação, antes do BCrypt: a escrita é
+     * condicional para não devolver ao banco uma cópia velha. Se a senha ou a
+     * geração de tokens mudou nesse meio-tempo, a senha conferida pode não valer
+     * mais e o login é recusado; quem tem a senha atual só precisa entrar de novo.
+     */
+    private void requirePasswordChangeIfStillInitial(AppUser appUser, String password) {
+        if (appUser.getRole() != Role.READER
+                || appUser.getReader() == null
+                || Boolean.TRUE.equals(appUser.getMustChangePassword())
+                || !password.equals(appUser.getReader().getRegistrationNumber())) {
+            return;
+        }
+        int updated = appUserRepository.requirePasswordChange(
+                appUser.getId(), appUser.getPasswordHash(), appUser.getTokenVersion());
+        if (updated == 0) {
+            throw new BadCredentialsException("auth.login.error.invalid-credentials");
+        }
+        appUser.setMustChangePassword(true);
     }
 
     /**
@@ -202,14 +231,16 @@ public class AuthService {
 
     @Transactional
     public void resetPasswordWithToken(ResetPasswordTokenRequest request) {
+        // A conta é travada antes de o link ser lido: um reset da equipe que tenha
+        // terminado nesse meio-tempo já o apagou.
+        AppUser appUser = appUserRepository.findByResetTokenForUpdate(request.getToken())
+                .orElseThrow(() -> BusinessRuleException.ofKey("auth.password-reset.error.token-invalid"));
         PasswordResetToken passwordResetToken = passwordResetTokenRepository.findByToken(request.getToken())
                 .orElseThrow(() -> BusinessRuleException.ofKey("auth.password-reset.error.token-invalid"));
 
         if (passwordResetToken.isExpired()) {
             throw BusinessRuleException.ofKey("auth.password-reset.error.token-invalid");
         }
-
-        AppUser appUser = passwordResetToken.getAppUser();
 
         PasswordPolicy.validate(
                 request.getNewPassword(),
@@ -236,7 +267,8 @@ public class AuthService {
      */
     @Transactional
     public String logout(String username) {
-        AppUser appUser = appUserRepository.findAliveByLogin(username)
+        AppUser appUser = appUserRepository.findByLoginForUpdate(username)
+                .filter(account -> account.getDeletedAt() == null)
                 .orElseThrow(() -> ResourceNotFoundException.ofKey("user.logged-in-not-found"));
 
         appUser.revokeIssuedTokens();

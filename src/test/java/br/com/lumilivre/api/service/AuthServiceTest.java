@@ -2,11 +2,13 @@ package br.com.lumilivre.api.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -15,6 +17,7 @@ import java.time.OffsetDateTime;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -23,6 +26,7 @@ import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.beans.BeanUtils;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.DisabledException;
 import org.springframework.security.authentication.LockedException;
@@ -102,6 +106,82 @@ class AuthServiceTest {
 
         assertThat(response.getReaderRegistrationNumber()).isEqualTo("12345");
         assertThat(response.isInitialPasswordChange()).isTrue();
+    }
+
+    /**
+     * Conta importada antes de a importação marcar a troca obrigatória: a flag
+     * está falsa no banco, mas a senha ainda é a matrícula. Precisa ser gravada,
+     * e não só devolvida, porque quem barra as rotas lê a flag da conta.
+     */
+    @Test
+    void loginMarksFirstAccessWhenTheReaderStillUsesTheRegistrationNumber() {
+        Reader leitor = new Reader();
+        leitor.setRegistrationNumber("12345");
+        AppUser usuario = usuario(Role.READER, leitor);
+        usuario.setMustChangePassword(false);
+        when(usuarioRepository.findByEmailOrRegistrationNumber("leitor@lumilivre.test", "leitor@lumilivre.test"))
+                .thenReturn(Optional.of(usuario));
+        when(passwordEncoder.matches("12345", "hash")).thenReturn(true);
+        when(usuarioRepository.requirePasswordChange(usuario.getId(), "hash", 0)).thenReturn(1);
+        when(jwtUtil.generateToken(any(UserDetails.class), anyInt())).thenReturn("jwt-token");
+
+        var response = service.login("leitor@lumilivre.test", "12345");
+
+        assertThat(response.isInitialPasswordChange()).isTrue();
+        verify(usuarioRepository).requirePasswordChange(usuario.getId(), "hash", 0);
+        verify(usuarioRepository, never()).save(any());
+    }
+
+    /**
+     * O login lê a conta e confere a senha fora de transação. A troca de senha
+     * entra bem no meio (dentro do encoder), e a linha gravada tem que continuar
+     * sendo a da troca. O dublê imita o banco: cada leitura devolve uma cópia e
+     * {@code save} regrava a linha inteira, como o merge de entidade destacada.
+     */
+    @Test
+    void loginKeepsAPasswordChangeCommittedDuringThePasswordCheck() {
+        Reader leitor = new Reader();
+        leitor.setRegistrationNumber("12345");
+        AtomicReference<AppUser> row = new AtomicReference<>(usuario(Role.READER, leitor));
+        when(usuarioRepository.findByEmailOrRegistrationNumber("12345", "12345"))
+                .thenAnswer(invocation -> Optional.of(copyOf(row.get())));
+        lenient().when(usuarioRepository.save(any())).thenAnswer(invocation -> {
+            row.set(copyOf(invocation.getArgument(0)));
+            return invocation.getArgument(0);
+        });
+        when(passwordEncoder.matches("12345", "hash")).thenAnswer(invocation -> {
+            AppUser changed = copyOf(row.get());
+            changed.setPasswordHash("novo-hash");
+            changed.setMustChangePassword(false);
+            changed.revokeIssuedTokens();
+            row.set(changed);
+            return true;
+        });
+
+        Throwable refusal = catchThrowable(() -> service.login("12345", "12345"));
+
+        assertThat(row.get().getPasswordHash()).isEqualTo("novo-hash");
+        assertThat(row.get().getTokenVersion()).isEqualTo(1);
+        assertThat(row.get().getMustChangePassword()).isFalse();
+        assertThat(refusal).isInstanceOf(BadCredentialsException.class)
+                .hasMessage("auth.login.error.invalid-credentials");
+        verify(jwtUtil, never()).generateToken(any(), anyInt());
+    }
+
+    @Test
+    void loginLeavesAReaderWithAnOwnPasswordAlone() {
+        Reader leitor = new Reader();
+        leitor.setRegistrationNumber("12345");
+        AppUser usuario = usuario(Role.READER, leitor);
+        usuario.setMustChangePassword(false);
+        when(usuarioRepository.findByEmailOrRegistrationNumber("12345", "12345")).thenReturn(Optional.of(usuario));
+        when(passwordEncoder.matches("senha-propria", "hash")).thenReturn(true);
+        when(jwtUtil.generateToken(any(UserDetails.class), anyInt())).thenReturn("jwt-token");
+
+        var response = service.login("12345", "senha-propria");
+
+        assertThat(response.isInitialPasswordChange()).isFalse();
+        verify(usuarioRepository, never()).requirePasswordChange(any(), any(), any());
     }
 
     @Test
@@ -193,7 +273,7 @@ class AuthServiceTest {
     void logoutDeveIncrementarAGeracaoDeTokens() {
         AppUser usuario = usuario(Role.ADMIN, null);
         usuario.setTokenVersion(7);
-        when(usuarioRepository.findAliveByLogin("admin@lumilivre.test")).thenReturn(Optional.of(usuario));
+        when(usuarioRepository.findByLoginForUpdate("admin@lumilivre.test")).thenReturn(Optional.of(usuario));
 
         String email = service.logout("admin@lumilivre.test");
 
@@ -204,7 +284,7 @@ class AuthServiceTest {
 
     @Test
     void logoutDeveFalharQuandoContaNaoExisteMais() {
-        when(usuarioRepository.findAliveByLogin("fantasma")).thenReturn(Optional.empty());
+        when(usuarioRepository.findByLoginForUpdate("fantasma")).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> service.logout("fantasma"))
                 .isInstanceOf(ResourceNotFoundException.class);
@@ -230,6 +310,7 @@ class AuthServiceTest {
     @Test
     void mudarSenhaComTokenDeveRecusarSenhaFraca() {
         PasswordResetToken tokenReset = tokenReset(OffsetDateTime.now().plusMinutes(5));
+        when(usuarioRepository.findByResetTokenForUpdate("token-123")).thenReturn(Optional.of(tokenReset.getAppUser()));
         when(tokenRepository.findByToken("token-123")).thenReturn(Optional.of(tokenReset));
 
         assertThatThrownBy(() -> service.resetPasswordWithToken(
@@ -245,6 +326,7 @@ class AuthServiceTest {
     void mudarSenhaComTokenDeveRevogarTokensJaEmitidos() {
         PasswordResetToken tokenReset = tokenReset(OffsetDateTime.now().plusMinutes(5));
         tokenReset.getAppUser().setTokenVersion(7);
+        when(usuarioRepository.findByResetTokenForUpdate("token-123")).thenReturn(Optional.of(tokenReset.getAppUser()));
         when(tokenRepository.findByToken("token-123")).thenReturn(Optional.of(tokenReset));
         when(passwordEncoder.encode("nova-senha")).thenReturn("novo-hash");
 
@@ -326,6 +408,7 @@ class AuthServiceTest {
     @Test
     void mudarSenhaComTokenDeveAtualizarSenhaEInvalidarToken() {
         PasswordResetToken tokenReset = tokenReset(OffsetDateTime.now().plusMinutes(5));
+        when(usuarioRepository.findByResetTokenForUpdate("token-123")).thenReturn(Optional.of(tokenReset.getAppUser()));
         when(tokenRepository.findByToken("token-123")).thenReturn(Optional.of(tokenReset));
         when(passwordEncoder.encode("nova-senha")).thenReturn("novo-hash");
 
@@ -339,6 +422,7 @@ class AuthServiceTest {
     @Test
     void mudarSenhaComTokenDeveBloquearTokenExpirado() {
         PasswordResetToken tokenReset = tokenReset(OffsetDateTime.now().minusMinutes(1));
+        when(usuarioRepository.findByResetTokenForUpdate("token-123")).thenReturn(Optional.of(tokenReset.getAppUser()));
         when(tokenRepository.findByToken("token-123")).thenReturn(Optional.of(tokenReset));
 
         assertThatThrownBy(() -> service.resetPasswordWithToken(new ResetPasswordTokenRequest("token-123", "nova-senha")))
@@ -356,6 +440,12 @@ class AuthServiceTest {
         token.setExpiresAt(expiration);
         token.setCreatedAt(OffsetDateTime.now());
         return token;
+    }
+
+    private static AppUser copyOf(AppUser source) {
+        AppUser copy = new AppUser();
+        BeanUtils.copyProperties(source, copy);
+        return copy;
     }
 
     private static AppUser usuario(Role role, Reader leitor) {

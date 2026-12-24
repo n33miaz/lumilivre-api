@@ -7,6 +7,9 @@ import java.util.List;
 
 import java.util.Locale;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.context.i18n.LocaleContextHolder;
@@ -18,6 +21,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionOperations;
 import org.springframework.web.multipart.MultipartFile;
 
 import br.com.lumilivre.api.dto.reader.ReaderListItem;
@@ -37,6 +41,7 @@ import br.com.lumilivre.api.model.StudyShift;
 import br.com.lumilivre.api.repository.AcademicModuleRepository;
 import br.com.lumilivre.api.repository.AppUserRepository;
 import br.com.lumilivre.api.repository.CourseRepository;
+import br.com.lumilivre.api.repository.PasswordResetTokenRepository;
 import br.com.lumilivre.api.repository.ReaderRepository;
 import br.com.lumilivre.api.repository.StudyShiftRepository;
 import br.com.lumilivre.api.security.Auditable;
@@ -50,6 +55,8 @@ import br.com.lumilivre.api.utils.SortAllowlist;
 
 @Service
 public class ReaderService {
+
+    private static final Logger log = LoggerFactory.getLogger(ReaderService.class);
 
     /**
      * Campos de ordenacao aceitos na listagem de leitores, traduzidos para o
@@ -80,6 +87,9 @@ public class ReaderService {
     private final PostalCodeRouter postalCodeRouter;
     private final StorageProvider storageProvider;
     private final SettingsService settingsService;
+    private final PasswordResetTokenRepository passwordResetTokenRepository;
+    private final TransactionOperations transaction;
+    private final int rankingMaxTop;
 
     private record RelatedEntities(Course course, StudyShift studyShift, AcademicModule academicModule) {
     }
@@ -88,7 +98,9 @@ public class ReaderService {
             AppUserRepository appUserRepository, StudyShiftRepository studyShiftRepository,
             AcademicModuleRepository academicModuleRepository, EmailService emailService,
             PasswordEncoder passwordEncoder, PostalCodeRouter postalCodeRouter, StorageProvider storageProvider,
-            SettingsService settingsService) {
+            SettingsService settingsService, PasswordResetTokenRepository passwordResetTokenRepository,
+            TransactionOperations transaction,
+            @Value("${lumilivre.readers.ranking-max-top:100}") int rankingMaxTop) {
         this.readerRepository = readerRepository;
         this.courseRepository = courseRepository;
         this.appUserRepository = appUserRepository;
@@ -99,6 +111,9 @@ public class ReaderService {
         this.postalCodeRouter = postalCodeRouter;
         this.storageProvider = storageProvider;
         this.settingsService = settingsService;
+        this.passwordResetTokenRepository = passwordResetTokenRepository;
+        this.transaction = transaction;
+        this.rankingMaxTop = rankingMaxTop;
     }
 
     public Page<ReaderListItem> listarParaAdminV2(String texto, Pageable pageable) {
@@ -207,6 +222,7 @@ public class ReaderService {
 
         RelatedEntities relatedEntities = buscarEntidadesRelacionadas(request);
 
+        manterPrimeiroAcessoAoCorrigirMatricula(reader, request.getRegistrationNumber());
         mapearDtoParaEntidade(reader, request, relatedEntities);
         preencherEnderecoPorCep(reader, request.getPostalCode());
 
@@ -217,6 +233,22 @@ public class ReaderService {
         }
 
         return readerRepository.save(reader);
+    }
+
+    /**
+     * O login reconhece a senha inicial comparando-a com a matrícula atual, e a
+     * correção da matrícula desfaz essa comparação. Este é o único momento em que a
+     * matrícula anterior ainda é conhecida, então a marca é gravada aqui.
+     */
+    private void manterPrimeiroAcessoAoCorrigirMatricula(Reader reader, String novaMatricula) {
+        AppUser appUser = reader.getAppUser();
+        if (novaMatricula == null || novaMatricula.equals(reader.getRegistrationNumber())
+                || appUser == null || Boolean.TRUE.equals(appUser.getMustChangePassword())) {
+            return;
+        }
+        if (passwordEncoder.matches(reader.getRegistrationNumber(), appUser.getPasswordHash())) {
+            appUser.setMustChangePassword(true);
+        }
     }
 
     @Auditable(action = "READER_DELETED", targetParam = "#matricula")
@@ -235,23 +267,27 @@ public class ReaderService {
     @Auditable(action = "READER_PASSWORD_RESET", targetParam = "#matricula")
     @Transactional
     public void resetarSenha(String matricula) {
-        Reader reader = readerRepository.findByRegistrationNumber(matricula)
-                .orElseThrow(() -> ResourceNotFoundException.ofKey("reader.not-found"));
+        AppUser appUser = appUserRepository.findByRegistrationNumberForUpdate(matricula)
+                .orElseThrow(() -> readerRepository.existsByRegistrationNumber(matricula)
+                        ? BusinessRuleException.ofKey("reader.no-app-user-linked")
+                        : ResourceNotFoundException.ofKey("reader.not-found"));
 
-        if (reader.getAppUser() == null) {
-            throw BusinessRuleException.ofKey("reader.no-app-user-linked");
-        }
-
-        reader.getAppUser().setPasswordHash(passwordEncoder.encode(reader.getRegistrationNumber()));
+        appUser.setPasswordHash(passwordEncoder.encode(matricula));
         // Reset volta para a matrícula → força troca no próximo login.
-        reader.getAppUser().setMustChangePassword(true);
-        appUserRepository.save(reader.getAppUser());
+        appUser.setMustChangePassword(true);
+        // O reset existe para recuperar a conta: nenhuma sessão aberta sobrevive a
+        // ele, nem um link de redefinição pedido antes.
+        appUser.revokeIssuedTokens();
+        passwordResetTokenRepository.deleteByAppUserId(appUser.getId());
+        appUserRepository.save(appUser);
     }
 
     // A foto e imagem de uma pessoa e a troca e governada por flag global
     // (reader_can_edit_avatar); auditar e o que torna a flag verificavel depois.
+    //
+    // Sem @Transactional: o envio pode levar segundos, e a conexao do banco so e
+    // usada antes (conferir o leitor) e depois (gravar o endereco).
     @Auditable(action = "READER_AVATAR_UPDATED", targetParam = "#matricula")
-    @Transactional
     public void uploadFoto(String matricula, MultipartFile file) {
         // Defesa em profundidade: quando a permissão global está desligada,
         // um LEITOR não pode trocar a própria foto pelo app; ADMIN/BIBLIOTECARIO sempre podem.
@@ -259,20 +295,52 @@ public class ReaderService {
             throw new AccessDeniedException("reader.avatar.edit-not-allowed");
         }
 
-        Reader reader = readerRepository.findByRegistrationNumber(matricula)
-                .orElseThrow(() -> ResourceNotFoundException.ofKey("reader.not-found"));
+        if (!readerRepository.existsByRegistrationNumber(matricula)) {
+            throw ResourceNotFoundException.ofKey("reader.not-found");
+        }
 
+        String novaUrl;
         try {
-            String url = storageProvider.upload(file, StorageBucket.AVATARS);
-            reader.setAvatarUrl(url);
-            readerRepository.save(reader);
+            novaUrl = storageProvider.upload(file, StorageBucket.AVATARS);
         } catch (Exception e) {
             throw BusinessRuleException.ofKey("reader.avatar.upload-failed");
+        }
+
+        String urlAnterior;
+        try {
+            urlAnterior = transaction.execute(status -> trocarFoto(matricula, novaUrl));
+        } catch (RuntimeException e) {
+            removerFoto(novaUrl);
+            throw e;
+        }
+        removerFoto(urlAnterior);
+    }
+
+    /** Com a linha travada, cada troca recebe exatamente o endereço que substituiu. */
+    private String trocarFoto(String matricula, String novaUrl) {
+        Reader reader = readerRepository.findByRegistrationNumberForUpdate(matricula)
+                .orElseThrow(() -> ResourceNotFoundException.ofKey("reader.not-found"));
+        String anterior = reader.getAvatarUrl();
+        reader.setAvatarUrl(novaUrl);
+        readerRepository.save(reader);
+        return anterior;
+    }
+
+    /** Limpeza: um arquivo que sobra no storage não desfaz a troca já gravada. */
+    private void removerFoto(String url) {
+        if (url == null) {
+            return;
+        }
+        try {
+            storageProvider.delete(url, StorageBucket.AVATARS);
+        } catch (RuntimeException e) {
+            log.warn("Reader photo left in the storage: {}", url, e);
         }
     }
 
     public List<ReaderRankingItem> gerarRankingLeitoresV2(int top, Integer cursoId, Integer moduloId, Integer turnoId) {
-        return readerRepository.findRankingItems(cursoId, moduloId, turnoId, org.springframework.data.domain.PageRequest.of(0, top))
+        int size = Math.min(top, rankingMaxTop);
+        return readerRepository.findRankingItems(cursoId, moduloId, turnoId, org.springframework.data.domain.PageRequest.of(0, size))
                 .getContent();
     }
 
