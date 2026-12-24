@@ -14,6 +14,7 @@ import org.springframework.cache.annotation.Caching;
 import org.springframework.stereotype.Service;
 
 import br.com.lumilivre.api.config.MessageResolver;
+import br.com.lumilivre.api.domain.policy.LoanPolicy;
 import br.com.lumilivre.api.domain.policy.RequestApprovalPolicy;
 import br.com.lumilivre.api.enums.LoanRequestStatus;
 import br.com.lumilivre.api.exception.custom.BusinessRuleException;
@@ -71,7 +72,9 @@ public class LoanRequestService {
                 .orElseThrow(() -> ResourceNotFoundException.ofKey("book.copy.not-found"));
 
         long ativos = contarEmprestimosAtivos(matriculaLeitor);
+        LoanPolicy.validateReaderNotBlocked(reader.getPenaltyCode());
         RequestApprovalPolicy.validateRequest(reader.getPenaltyExpiresAt(), ativos, bookCopy.getStatus());
+        validarSemPedidoPendente(matriculaLeitor, bookCopy.getBook().getId());
 
         LoanRequest request = LoanRequest.builder()
                 .reader(reader)
@@ -95,7 +98,9 @@ public class LoanRequestService {
                 .orElseThrow(() -> BusinessRuleException.ofKey("request.no-available-copy"));
 
         long ativos = contarEmprestimosAtivos(matriculaLeitor);
+        LoanPolicy.validateReaderNotBlocked(reader.getPenaltyCode());
         RequestApprovalPolicy.validateRequest(reader.getPenaltyExpiresAt(), ativos, bookCopy.getStatus());
+        validarSemPedidoPendente(matriculaLeitor, bookCopy.getBook().getId());
 
         LoanRequest request = LoanRequest.builder()
                 .reader(reader)
@@ -165,6 +170,18 @@ public class LoanRequestService {
             return Locale.forLanguageTag(reader.getAppUser().getPreferredLocale());
         }
         return Locale.forLanguageTag("pt-BR");
+    }
+
+    /** Segura os exemplares do livro antes de conferir: dois envios seguidos gravariam dois pedidos. */
+    private void validarSemPedidoPendente(String matricula, UUID bookId) {
+        bookCopyRepository.findAllByBookIdForUpdate(bookId);
+
+        boolean jaPendente = loanRequestRepository
+                .findByReader_RegistrationNumberAndStatus(matricula, LoanRequestStatus.PENDING).stream()
+                .anyMatch(pedido -> bookId.equals(pedido.getBookCopy().getBook().getId()));
+        if (jaPendente) {
+            throw BusinessRuleException.ofKey("request.already-pending");
+        }
     }
 
     private long contarEmprestimosAtivos(String matricula) {

@@ -5,13 +5,13 @@ import static br.com.lumilivre.api.config.CacheNames.DASHBOARD_OVERDUE_COUNT;
 import static br.com.lumilivre.api.config.CacheNames.DASHBOARD_OVERDUE_LIST;
 import static br.com.lumilivre.api.config.CacheNames.DASHBOARD_STATS;
 
-import java.time.Duration;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.data.domain.Page;
@@ -23,7 +23,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import br.com.lumilivre.api.config.MessageResolver;
-import br.com.lumilivre.api.domain.policy.BookAvailabilityPolicy;
+import br.com.lumilivre.api.domain.policy.BookAvailabilityPolicy.BookAvailabilityViolationException;
 import br.com.lumilivre.api.domain.policy.LoanPolicy;
 import br.com.lumilivre.api.domain.policy.PenaltyPolicy;
 import br.com.lumilivre.api.domain.policy.ReservationPolicy;
@@ -62,6 +62,15 @@ public class LoanService {
     private final OutboxPublisherService outboxPublisher;
     private final MessageResolver messages;
 
+    @Value("${lumilivre.loan.penalty.warning-days:" + PenaltyPolicy.WARNING_DAYS + "}")
+    private int warningDays = PenaltyPolicy.WARNING_DAYS;
+
+    @Value("${lumilivre.loan.penalty.suspension-days:" + PenaltyPolicy.SUSPENSION_DAYS + "}")
+    private int suspensionDays = PenaltyPolicy.SUSPENSION_DAYS;
+
+    @Value("${lumilivre.loan.penalty.block-days:" + PenaltyPolicy.BLOCK_DAYS + "}")
+    private int blockDays = PenaltyPolicy.BLOCK_DAYS;
+
     @Auditable(action = "LOAN_CREATED", targetParam = "#request.readerRegistrationNumber")
     @Transactional
     @CacheEvict(value = {
@@ -71,17 +80,13 @@ public class LoanService {
             DASHBOARD_OVERDUE_LIST
     }, allEntries = true)
     public Loan cadastrar(LoanRequest request) {
-        if (request.getBorrowedAt() == null || request.getDueAt() == null) {
-            throw BusinessRuleException.ofKey("loan.dates.required");
-        }
-        if (request.getDueAt().isBefore(request.getBorrowedAt())) {
-            throw BusinessRuleException.ofKey("loan.return-date.before-borrow-date");
-        }
+        validarDatas(request);
 
         Reader reader = readerRepository.findByRegistrationNumber(request.getReaderRegistrationNumber())
                 .orElseThrow(() -> ResourceNotFoundException.ofKey("reader.not-found"));
 
         OffsetDateTime now = OffsetDateTime.now();
+        LoanPolicy.validateReaderNotBlocked(reader.getPenaltyCode());
         if (reader.getPenaltyExpiresAt() != null && reader.getPenaltyExpiresAt().isBefore(now)) {
             reader.setPenaltyCode(null);
             reader.setPenaltyExpiresAt(null);
@@ -98,7 +103,13 @@ public class LoanService {
         BookCopy bookCopy = bookCopyRepository.findByCopyCode(request.getCopyCode())
                 .orElseThrow(() -> ResourceNotFoundException.ofKey("book.copy.not-found"));
 
-        BookAvailabilityPolicy.validateAvailable(bookCopy.getStatus());
+        // O UPDATE segura a linha do exemplar ate o commit, entao a segunda
+        // conferencia ja enxerga qualquer emprestimo gravado por outro balcao.
+        if (bookCopyRepository.borrowIfAvailable(bookCopy.getId()) == 0
+                || loanRepository.existsByBookCopy_CopyCodeAndStatusIn(bookCopy.getCopyCode(),
+                        List.of(LoanStatus.ACTIVE, LoanStatus.OVERDUE))) {
+            throw new BookAvailabilityViolationException("book.copy.not-available", BookCopyStatus.BORROWED);
+        }
 
         Loan loan = Loan.builder()
                 .reader(reader)
@@ -107,9 +118,6 @@ public class LoanService {
                 .dueAt(request.getDueAt())
                 .status(LoanStatus.ACTIVE)
                 .build();
-
-        bookCopy.setStatus(BookCopyStatus.BORROWED);
-        bookCopyRepository.save(bookCopy);
 
         Loan saved = loanRepository.save(loan);
 
@@ -133,8 +141,11 @@ public class LoanService {
             throw BusinessRuleException.ofKey("loan.already-completed-cannot-update");
         }
 
+        validarDatas(request);
+
         loan.setBorrowedAt(request.getBorrowedAt());
         loan.setDueAt(request.getDueAt());
+        loan.setStatus(LoanPolicy.openStatus(request.getDueAt(), OffsetDateTime.now()));
 
         return loanRepository.save(loan);
     }
@@ -158,14 +169,17 @@ public class LoanService {
         OffsetDateTime now = OffsetDateTime.now();
         Reader reader = loan.getReader();
 
-        if (loan.getDueAt().isBefore(now)) {
-            long daysLate = Duration.between(loan.getDueAt(), now).toDays();
+        long daysLate = PenaltyPolicy.daysLate(loan.getDueAt(), now);
+        if (daysLate > 0) {
             PenaltyCode penalty = PenaltyPolicy.calculate(daysLate);
             loan.setPenaltyCode(penalty);
 
-            if (PenaltyPolicy.isMoreSevere(penalty, reader.getPenaltyCode())) {
+            PenaltyCode current = PenaltyPolicy.isActive(reader.getPenaltyCode(), reader.getPenaltyExpiresAt(), now)
+                    ? reader.getPenaltyCode()
+                    : null;
+            if (PenaltyPolicy.suspendsReader(penalty) && PenaltyPolicy.isMoreSevere(penalty, current)) {
                 reader.setPenaltyCode(penalty);
-                reader.setPenaltyExpiresAt(now.plusDays(7));
+                reader.setPenaltyExpiresAt(fimDaPenalidade(penalty, now));
                 readerRepository.save(reader);
             }
         }
@@ -238,6 +252,8 @@ public class LoanService {
         if (loan.getStatus() == LoanStatus.COMPLETED) {
             throw BusinessRuleException.ofKey("loan.renew.already-completed");
         }
+        LoanPolicy.validateNotOverdue(loan.getStatus(), loan.getDueAt());
+        LoanPolicy.validateReaderNotBlocked(loan.getReader().getPenaltyCode());
 
         Reader reader = loan.getReader();
         UUID bookId = loan.getBookCopy().getBook().getId();
@@ -403,6 +419,25 @@ public class LoanService {
 
     public List<Loan> buscarTodos() {
         return loanRepository.findAll();
+    }
+
+    private static void validarDatas(LoanRequest request) {
+        if (request.getBorrowedAt() == null || request.getDueAt() == null) {
+            throw BusinessRuleException.ofKey("loan.dates.required");
+        }
+        if (request.getDueAt().isBefore(request.getBorrowedAt())) {
+            throw BusinessRuleException.ofKey("loan.return-date.before-borrow-date");
+        }
+    }
+
+    private OffsetDateTime fimDaPenalidade(PenaltyCode penalty, OffsetDateTime from) {
+        return switch (penalty) {
+            case RECORD -> from;
+            case WARNING -> from.plusDays(warningDays);
+            case SUSPENSION -> from.plusDays(suspensionDays);
+            case BLOCK -> from.plusDays(blockDays);
+            case BAN -> null;
+        };
     }
 
     private void enviarEmailEmprestimo(Reader reader, BookCopy bookCopy, LoanRequest request) {

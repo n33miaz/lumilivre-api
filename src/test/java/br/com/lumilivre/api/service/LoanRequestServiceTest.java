@@ -10,6 +10,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
@@ -25,10 +26,13 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import br.com.lumilivre.api.config.MessageResolver;
 import br.com.lumilivre.api.domain.policy.BookAvailabilityPolicy.BookAvailabilityViolationException;
+import br.com.lumilivre.api.domain.policy.LoanPolicy.LoanPolicyViolationException;
 import br.com.lumilivre.api.domain.policy.RequestApprovalPolicy.RequestApprovalViolationException;
 import br.com.lumilivre.api.enums.BookCopyStatus;
 import br.com.lumilivre.api.enums.LoanRequestStatus;
 import br.com.lumilivre.api.enums.LoanStatus;
+import br.com.lumilivre.api.enums.PenaltyCode;
+import br.com.lumilivre.api.exception.custom.BusinessRuleException;
 import br.com.lumilivre.api.exception.custom.ResourceNotFoundException;
 import br.com.lumilivre.api.model.Book;
 import br.com.lumilivre.api.model.BookCopy;
@@ -168,6 +172,61 @@ class LoanRequestServiceTest {
         verify(loanRequestRepository).save(captor.capture());
         assertThat(captor.getValue().getNote()).isEqualTo("Requested via mobile");
         assertThat(captor.getValue().getBookCopy().getCopyCode()).isEqualTo("T001");
+    }
+
+    @Test
+    void solicitarEmprestimoRejectsSecondPendingRequestForTheSameBook() {
+        when(readerRepository.findByRegistrationNumber("12345")).thenReturn(Optional.of(reader()));
+        when(bookCopyRepository.findByCopyCode("T001")).thenReturn(Optional.of(bookCopy(BookCopyStatus.AVAILABLE)));
+        lenient().when(loanRequestRepository.findByReader_RegistrationNumberAndStatus(
+                "12345", LoanRequestStatus.PENDING)).thenReturn(List.of(loanRequest(LoanRequestStatus.PENDING)));
+
+        assertThatThrownBy(() -> service.solicitarEmprestimo("12345", "T001"))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("request.already-pending");
+
+        verify(loanRequestRepository, never()).save(any());
+    }
+
+    @Test
+    void solicitarEmprestimoPorLivroRejectsSecondPendingRequestForTheSameBook() {
+        when(readerRepository.findByRegistrationNumber("12345")).thenReturn(Optional.of(reader()));
+        when(bookCopyRepository.findFirstAvailable(BOOK_ID))
+                .thenReturn(Optional.of(bookCopy(BookCopyStatus.AVAILABLE)));
+        lenient().when(loanRequestRepository.findByReader_RegistrationNumberAndStatus(
+                "12345", LoanRequestStatus.PENDING)).thenReturn(List.of(loanRequest(LoanRequestStatus.PENDING)));
+
+        assertThatThrownBy(() -> service.solicitarEmprestimoPorLivro("12345", BOOK_ID))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("request.already-pending");
+
+        verify(loanRequestRepository, never()).save(any());
+    }
+
+    @Test
+    void solicitarEmprestimoAllowsPendingRequestForAnotherBook() {
+        LoanRequest other = loanRequest(LoanRequestStatus.PENDING);
+        other.getBookCopy().getBook().setId(UUID.randomUUID());
+        when(readerRepository.findByRegistrationNumber("12345")).thenReturn(Optional.of(reader()));
+        when(bookCopyRepository.findByCopyCode("T001")).thenReturn(Optional.of(bookCopy(BookCopyStatus.AVAILABLE)));
+        lenient().when(loanRequestRepository.findByReader_RegistrationNumberAndStatus(
+                "12345", LoanRequestStatus.PENDING)).thenReturn(List.of(other));
+
+        assertThat(service.solicitarEmprestimo("12345", "T001")).isEqualTo("request.created");
+    }
+
+    @Test
+    void solicitarEmprestimoRejectsReaderBlockedUntilRelease() {
+        Reader reader = reader();
+        reader.setPenaltyCode(PenaltyCode.BAN);
+        when(readerRepository.findByRegistrationNumber("12345")).thenReturn(Optional.of(reader));
+        when(bookCopyRepository.findByCopyCode("T001")).thenReturn(Optional.of(bookCopy(BookCopyStatus.AVAILABLE)));
+
+        assertThatThrownBy(() -> service.solicitarEmprestimo("12345", "T001"))
+                .isInstanceOf(LoanPolicyViolationException.class)
+                .hasMessage("loan.policy-violation.reader-blocked");
+
+        verify(loanRequestRepository, never()).save(any());
     }
 
     @Test
