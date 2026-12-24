@@ -31,12 +31,36 @@ Responde `204`. Não pode ser desfeito.
 | `access_log` e `audit_log` | a linha fica, com a matrícula no lugar do e-mail, CPF, telefone ou nome |
 | Empréstimos terminados, penalidades, matrícula, curso, turno, módulo e categoria | ficam, para as estatísticas |
 
+### O que muda nas trilhas
+
+O valor só é trocado nas linhas que podem ser deste leitor:
+
+- o ator de um login recusado, onde fica o texto digitado, e o das sessões do próprio
+  leitor, quando é o e-mail dele. O ator de uma linha da equipe nunca muda;
+- o alvo de uma ação sobre uma pessoa (cadastro, conta, empréstimo, solicitação,
+  reserva ou acesso negado). O código de um exemplar igual a um telefone, por exemplo,
+  fica.
+
+Um valor que outra conta ou outro leitor também tem, como e-mail, matrícula, CPF ou
+telefone, fica nas trilhas, porque a linha pode ser dessa pessoa. A comparação ignora
+maiúsculas, espaços nas pontas e, em CPF e telefone, a pontuação. É o caso do telefone
+que dois irmãos informam. O log do servidor diz quantos valores ficaram, sem mostrá-los.
+
+### Recusas e repetição
+
 É recusado (`400`) enquanto houver empréstimo em aberto ou se a matrícula do corpo
 for outra. Repetir o pedido não muda os dados; cada pedido gera uma linha
 `READER_ANONYMIZED` na auditoria, só com a matrícula.
 
 Se o storage não responder, os outros dados já terão sido apagados e a resposta
-avisa que falta a foto: repita o pedido para concluir.
+avisa que falta a foto: repita o pedido para concluir. A mesma resposta sai quando o
+endereço é do nosso storage, mas não aponta um arquivo da pasta de fotos: ele fica
+gravado para que alguém remova o arquivo. Um endereço de fora só é apagado, e um arquivo
+que já não existe conta como removido.
+
+Uma foto, uma solicitação ou uma reserva que estava sendo gravada durante a anonimização
+é recusada (`400`), e o arquivo recém-enviado sai do storage. Um e-mail do leitor que já
+estava saindo termina de sair; os outros da fila seguem, uma vez cada.
 
 O que o pedido não alcança: endereços IP e navegador nas trilhas, que saem pelo prazo
 abaixo; valores que o leitor já tinha trocado antes; o nome dele como autor de um
@@ -54,10 +78,11 @@ já está gravado, como um valor único repetido, respondem `409` com `DATA_CONF
 |----------|---------|-----|
 | `LUMILIVRE_LOG_RETENTION_DAYS` | vazio | Dias de guarda de `access_log` e `audit_log` |
 
-Vazio, nada é removido: o prazo é decisão da instituição. Com um número, a
-limpeza roda na subida e a cada `LUMILIVRE_JOBS_INTERVAL` (uma hora por padrão) e apaga
-as linhas mais antigas em lotes de mil. O dia do
-limite fica inteiro, no fuso da biblioteca: com 30 dias, em 30/06 ficam as linhas a
-partir de 31/05. Valor menor que 1 impede a subida.
+Vazio, nada é removido: o prazo é decisão da instituição. Com um número, um job diário
+apaga as linhas mais antigas em lotes de mil. O dia do limite fica inteiro, no fuso da
+biblioteca: com 30 dias, em 30/06 ficam as linhas a partir de 31/05. Valor menor que 1
+impede a subida.
 
-A limpeza depende de `LUMILIVRE_SCHEDULING_ENABLED`.
+O job roda com os outros jobs diários: na subida e a cada `LUMILIVRE_JOBS_INTERVAL`, no
+máximo uma vez por dia, então um servidor que dormiu o executa quando acorda. Depende de
+`LUMILIVRE_SCHEDULING_ENABLED`.

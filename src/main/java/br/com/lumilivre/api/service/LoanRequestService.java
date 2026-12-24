@@ -11,6 +11,7 @@ import java.util.UUID;
 
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Caching;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 import br.com.lumilivre.api.config.MessageResolver;
@@ -46,6 +47,7 @@ public class LoanRequestService {
     private final LoanRepository loanRepository;
     private final OutboxPublisherService outboxPublisher;
     private final MessageResolver messages;
+    private final JdbcTemplate jdbc;
 
     public List<LoanRequest> listAll() {
         return loanRequestRepository.findAllByOrderByRequestedAtDesc();
@@ -75,6 +77,7 @@ public class LoanRequestService {
         LoanPolicy.validateReaderNotBlocked(reader.getPenaltyCode());
         RequestApprovalPolicy.validateRequest(reader.getPenaltyExpiresAt(), ativos, bookCopy.getStatus());
         validarSemPedidoPendente(matriculaLeitor, bookCopy.getBook().getId());
+        ReaderRecordsService.refuseErased(jdbc, reader.getId());
 
         LoanRequest request = LoanRequest.builder()
                 .reader(reader)
@@ -101,6 +104,7 @@ public class LoanRequestService {
         LoanPolicy.validateReaderNotBlocked(reader.getPenaltyCode());
         RequestApprovalPolicy.validateRequest(reader.getPenaltyExpiresAt(), ativos, bookCopy.getStatus());
         validarSemPedidoPendente(matriculaLeitor, bookCopy.getBook().getId());
+        ReaderRecordsService.refuseErased(jdbc, reader.getId());
 
         LoanRequest request = LoanRequest.builder()
                 .reader(reader)

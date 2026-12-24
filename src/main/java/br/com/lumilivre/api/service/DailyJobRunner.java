@@ -31,6 +31,7 @@ public class DailyJobRunner {
     private final OverdueMarkerJob overdueMarkerJob;
     private final ReservationService reservationService;
     private final DueDateNotificationJob dueDateNotificationJob;
+    private final ReaderRecordsService readerRecordsService;
     private final JobRunRepository jobRunRepository;
     private final TransactionOperations transaction;
     private final Clock clock;
@@ -40,6 +41,7 @@ public class DailyJobRunner {
         runOncePerDay("overdue-marker", overdueMarkerJob::marcarAtrasados);
         runOncePerDay("reservation-expiry", today -> reservationService.expirarReservasVencidas());
         runOncePerDay("due-date-reminder", dueDateNotificationJob::enviarLembretes);
+        runOncePerDay("log-retention", today -> readerRecordsService.removeExpiredLogs(OffsetDateTime.now(clock)));
     }
 
     /**

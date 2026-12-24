@@ -320,6 +320,9 @@ public class ReaderService {
     private String trocarFoto(String matricula, String novaUrl) {
         Reader reader = readerRepository.findByRegistrationNumberForUpdate(matricula)
                 .orElseThrow(() -> ResourceNotFoundException.ofKey("reader.not-found"));
+        if (ReaderRecordsService.wasErased(reader.getFullName())) {
+            throw ReaderRecordsService.alreadyErased();
+        }
         String anterior = reader.getAvatarUrl();
         reader.setAvatarUrl(novaUrl);
         readerRepository.save(reader);

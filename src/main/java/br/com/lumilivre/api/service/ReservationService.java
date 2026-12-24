@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -33,6 +34,7 @@ public class ReservationService {
     private final BookRepository bookRepository;
     private final OutboxPublisherService outboxPublisher;
     private final MessageResolver messages;
+    private final JdbcTemplate jdbc;
 
     @Auditable(action = "RESERVATION_CREATED", targetParam = "#matricula")
     @Transactional
@@ -56,6 +58,7 @@ public class ReservationService {
         ReservationPolicy.validateNewReservation(
                 reader.getPenaltyExpiresAt(), activeReservations, alreadyReserved);
 
+        ReaderRecordsService.refuseErased(jdbc, reader.getId());
         int nextPosition = reservationRepository.maxQueuePosition(bookId) + 1;
 
         Reservation reservation = Reservation.builder()

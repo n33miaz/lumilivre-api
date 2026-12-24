@@ -2,6 +2,7 @@ package br.com.lumilivre.api.service.infra.storage;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 
@@ -59,13 +60,13 @@ public class LocalFilesystemStorageProvider implements StorageProvider {
 
     @Override
     public void delete(String url, StorageBucket bucket) {
-        String objectName = StoredObject.nameIn(url, folderUrl(bucket)).orElse(null);
+        String objectName = StoredObject.nameIn(url, folderUrl(bucket), publicUrl + "/").orElse(null);
         if (objectName == null) {
             return;
         }
         try {
             Files.deleteIfExists(Paths.get(baseDir, bucket.folder(), objectName));
-        } catch (IOException e) {
+        } catch (IOException | InvalidPathException e) {
             throw new StorageException("Local filesystem removal failed: " + e.getMessage(), e);
         }
     }

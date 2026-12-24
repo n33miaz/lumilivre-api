@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -62,18 +63,30 @@ class LocalFilesystemStorageProviderTest {
     }
 
     @Test
-    void deleteRemovesOnlyFilesCreatedByUpload() throws Exception {
+    void deleteRemovesNewAndOldNames() throws Exception {
         String url = provider.upload(new MockMultipartFile(
                 "file", "photo.png", "image/png", "x".getBytes()), StorageBucket.AVATARS);
-        Path other = Files.writeString(tempDir.resolve("avatars").resolve("logo.png"), "x");
+        Files.writeString(tempDir.resolve("avatars").resolve("minha foto+1.png"), "x");
 
-        provider.delete("http://localhost:8080/storage/avatars/logo.png", StorageBucket.AVATARS);
-        provider.delete("http://localhost:8080/storage/avatars/../avatars/logo.png", StorageBucket.AVATARS);
         provider.delete(url, StorageBucket.AVATARS);
+        provider.delete("http://localhost:8080/storage/avatars/minha%20foto%2B1.png", StorageBucket.AVATARS);
 
-        try (var files = Files.list(tempDir.resolve("avatars"))) {
-            assertThat(files).containsExactly(other);
+        assertThat(tempDir.resolve("avatars")).isEmptyDirectory();
+    }
+
+    @Test
+    void deleteNeverLeavesTheFolderOfTheBucket() throws Exception {
+        Files.createDirectories(tempDir.resolve("avatars"));
+        Path outside = Files.writeString(tempDir.resolve("private.png"), "x");
+
+        for (String name : List.of("../private.png", "..%2Fprivate.png", "%2e%2e%2fprivate.png", "..")) {
+            assertThatThrownBy(() -> provider.delete(
+                    "http://localhost:8080/storage/avatars/" + name, StorageBucket.AVATARS))
+                    .isInstanceOf(StorageException.class);
         }
+        provider.delete("http://other.test/storage/avatars/private.png", StorageBucket.AVATARS);
+
+        assertThat(outside).exists();
     }
 
     @Test

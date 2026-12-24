@@ -1,13 +1,16 @@
 package br.com.lumilivre.api.integration;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -15,16 +18,20 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -35,9 +42,11 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -51,12 +60,14 @@ import br.com.lumilivre.api.enums.LoanStatus;
 import br.com.lumilivre.api.enums.PenaltyCode;
 import br.com.lumilivre.api.enums.ReservationStatus;
 import br.com.lumilivre.api.enums.Role;
+import br.com.lumilivre.api.exception.custom.BusinessRuleException;
 import br.com.lumilivre.api.model.AppUser;
 import br.com.lumilivre.api.model.Book;
 import br.com.lumilivre.api.model.BookCopy;
 import br.com.lumilivre.api.model.BookInterest;
 import br.com.lumilivre.api.model.Loan;
 import br.com.lumilivre.api.model.LoanRequest;
+import br.com.lumilivre.api.model.OutboxEvent.EventType;
 import br.com.lumilivre.api.model.PasswordResetToken;
 import br.com.lumilivre.api.model.Reader;
 import br.com.lumilivre.api.model.Reservation;
@@ -70,7 +81,14 @@ import br.com.lumilivre.api.repository.PasswordResetTokenRepository;
 import br.com.lumilivre.api.repository.ReaderRepository;
 import br.com.lumilivre.api.repository.ReservationRepository;
 import br.com.lumilivre.api.service.AuthService;
+import br.com.lumilivre.api.service.DailyJobRunner;
+import br.com.lumilivre.api.service.LoanRequestService;
+import br.com.lumilivre.api.service.OutboxPublisherService;
 import br.com.lumilivre.api.service.ReaderRecordsService;
+import br.com.lumilivre.api.service.ReaderService;
+import br.com.lumilivre.api.service.ReservationService;
+import br.com.lumilivre.api.service.infra.EmailService;
+import br.com.lumilivre.api.service.infra.storage.LocalFilesystemStorageProvider;
 import br.com.lumilivre.api.service.infra.storage.StorageBucket;
 import br.com.lumilivre.api.service.infra.storage.StorageException;
 import br.com.lumilivre.api.service.infra.storage.StorageProvider;
@@ -105,6 +123,7 @@ class ReaderRecordsPostgresTest {
     private static final String CPF = "52998224725";
     private static final String PHONE = "11987654321";
     private static final String PHOTO = "https://cdn.test/ada.png";
+    private static final String STORAGE_URL = "https://files.test/storage";
     private static final String PASSWORD = "chuva-de-papel-77";
     private static final OffsetDateTime NOW = OffsetDateTime.parse("2026-06-30T15:00:00Z");
 
@@ -123,7 +142,14 @@ class ReaderRecordsPostgresTest {
     @Autowired private PasswordResetTokenRepository tokenRepository;
     @Autowired private JdbcTemplate jdbc;
     @Autowired private TransactionTemplate transaction;
+    @Autowired private ReaderService readerService;
+    @Autowired private LoanRequestService requestService;
+    @Autowired private ReservationService reservationService;
+    @Autowired private OutboxPublisherService publisher;
+    @Autowired private DailyJobRunner dailyJobs;
     @MockBean private StorageProvider storage;
+    @MockBean private EmailService emailService;
+    @TempDir private Path folder;
 
     private String number;
     private String email;
@@ -136,7 +162,7 @@ class ReaderRecordsPostgresTest {
     @BeforeEach
     void aReaderWithAnAccount() {
         // Contêiner só desta classe: cada teste parte do banco vazio.
-        jdbc.execute("TRUNCATE reader, app_user, book, audit_log, access_log, outbox_event CASCADE");
+        jdbc.execute("TRUNCATE reader, app_user, book, audit_log, access_log, outbox_event, job_run CASCADE");
         number = shortId();
         email = number + "@example.test";
         reader = readerRepository.save(Reader.builder()
@@ -410,6 +436,244 @@ class ReaderRecordsPostgresTest {
 
         assertThat(recordsService.removeExpiredLogs(NOW)).isEqualTo(2500);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM access_log", Long.class)).isZero();
+    }
+
+    /** Endereço da época em que o nome original ia para o storage, codificado. */
+    @Test
+    void aPhotoWithAnOldAddressLeavesTheStorageToo() throws Exception {
+        storageIsTheFolder();
+        Path file = Files.writeString(Files.createDirectories(folder.resolve("avatars")).resolve("Minha foto 1.png"), "x");
+        photoIs(STORAGE_URL + "/avatars/Minha%20foto%201.png");
+
+        anonymize(admin, number).andExpect(status().isNoContent());
+
+        assertThat(file).doesNotExist();
+        assertThat(storedPhoto()).isNull();
+    }
+
+    @Test
+    void anUnknownAddressOfOurStorageStaysAndIsReported() throws Exception {
+        storageIsTheFolder();
+        String address = STORAGE_URL + "/avatars/photo.png?version=2";
+        photoIs(address);
+
+        anonymize(admin, number).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(containsString("photo")));
+
+        assertThat(storedPhoto()).isEqualTo(address);
+    }
+
+    @Test
+    void anAddressOutsideOurStorageIsJustCleared() throws Exception {
+        storageIsTheFolder();
+
+        anonymize(admin, number).andExpect(status().isNoContent());
+
+        assertThat(storedPhoto()).isNull();
+    }
+
+    enum SharedWith { STAFF_LOGIN, REGISTRATION_NUMBER, CPF, PHONE }
+
+    /** O mesmo valor pode ser de outra pessoa: as linhas dela não mudam de dono. */
+    @ParameterizedTest
+    @EnumSource(SharedWith.class)
+    void aValueThatAlsoBelongsToSomebodyElseStaysInTheLogs(SharedWith shared) throws Exception {
+        Reader.ReaderBuilder other = Reader.builder().registrationNumber(shortId()).fullName("Grace Hopper");
+        String value = switch (shared) {
+            case STAFF_LOGIN -> {
+                jdbc.update("UPDATE reader SET email = 'Admin@Staff.test' WHERE id = ?", reader.getId());
+                yield "admin@staff.test";
+            }
+            case REGISTRATION_NUMBER -> {
+                other.registrationNumber("ab-778");
+                jdbc.update("UPDATE reader SET full_name = ' AB-778 ' WHERE id = ?", reader.getId());
+                yield "ab-778";
+            }
+            case CPF -> {
+                other.cpf(CPF);
+                jdbc.update("UPDATE reader SET cpf = NULL, phone_number = '529.982.247-25' WHERE id = ?",
+                        reader.getId());
+                yield CPF;
+            }
+            case PHONE -> {
+                other.phoneNumber("(11) 98765-4321");
+                yield PHONE;
+            }
+        };
+        readerRepository.save(other.build());
+        accessLog(value, NOW);
+        signedIn(value, "ROLE_READER");
+        auditLog(value, "refused: " + value, NOW);
+        List<String> before = logRows();
+
+        anonymize(admin, number).andExpect(status().isNoContent());
+
+        assertThat(logRows()).containsAll(before);
+    }
+
+    /** A conta e o leitor que tinham o valor já não existem, então só a linha diz de quem ele era. */
+    @Test
+    void onlyRowsThatCanBelongToTheReaderChange() throws Exception {
+        signedIn(email, "ROLE_ADMIN");
+        signedIn(email, "ROLE_LIBRARIAN");
+        signedIn(PHONE, "ROLE_READER");
+        jdbc.update("INSERT INTO audit_log (actor, actor_role, target_id, action, result, occurred_at)"
+                + " VALUES ('system', 'ROLE_ADMIN', ?, 'COPY_CREATED', 'SUCCESS', ?)", PHONE, NOW);
+        List<String> others = logRows();
+        signedIn(email, "ROLE_READER");
+        accessLog(PHONE, NOW);
+
+        anonymize(admin, number).andExpect(status().isNoContent());
+
+        assertThat(logRows()).containsAll(others);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM access_log WHERE actor = ?", Long.class, number))
+                .isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM audit_log WHERE actor = ?", Long.class, number))
+                .isEqualTo(1);
+    }
+
+    @Test
+    void aPhotoSentDuringTheErasureIsNotKept() {
+        String sent = "https://cdn.test/sent.png";
+        when(storage.upload(any(), any())).thenAnswer(call -> {
+            assertThat(erasure().get(20, TimeUnit.SECONDS)).isEqualTo(204);
+            return sent;
+        });
+
+        assertThatThrownBy(() -> readerService.uploadFoto(number,
+                new MockMultipartFile("file", "photo.png", "image/png", new byte[] {1})))
+                .isInstanceOf(BusinessRuleException.class).hasMessage("reader.anonymize.already-erased");
+
+        assertThat(storedPhoto()).isNull();
+        verify(storage).delete(sent, StorageBucket.AVATARS);
+    }
+
+    enum Creation { REQUEST_BY_COPY, REQUEST_BY_BOOK, RESERVATION }
+
+    /** O pedido lê o leitor e para na tabela travada; a anonimização termina nesse intervalo. */
+    @ParameterizedTest
+    @EnumSource(Creation.class)
+    void whatWasBeingCreatedDuringTheErasureIsRefused(Creation creation) {
+        jdbc.update("UPDATE reader SET penalty_code = NULL, penalty_expires_at = NULL");
+        UUID book = copy.getBook().getId();
+        CompletableFuture<Object> created = transaction.execute(status -> {
+            jdbc.execute("LOCK TABLE " + (creation == Creation.RESERVATION ? "book" : "book_copy")
+                    + " IN ACCESS EXCLUSIVE MODE");
+            CompletableFuture<Object> running = CompletableFuture.supplyAsync(() -> switch (creation) {
+                case REQUEST_BY_COPY -> requestService.solicitarEmprestimo(number, copy.getCopyCode());
+                case REQUEST_BY_BOOK -> requestService.solicitarEmprestimoPorLivro(number, book);
+                case RESERVATION -> reservationService.criarReserva(number, book);
+            });
+            waitForALock(running);
+            assertThat(erasure().orTimeout(20, TimeUnit.SECONDS).join()).isEqualTo(204);
+            return running;
+        });
+
+        assertThatThrownBy(() -> created.get(20, TimeUnit.SECONDS))
+                .hasRootCauseInstanceOf(BusinessRuleException.class)
+                .hasRootCauseMessage("reader.anonymize.already-erased");
+        assertThat(requestRepository.count()).isZero();
+        assertThat(reservationRepository.count()).isZero();
+        assertThat(columnsWith(email)).isEmpty();
+    }
+
+    /** Três e-mails na fila, o segundo para o leitor, que é apagado enquanto o primeiro sai. */
+    @Test
+    void anErasureDuringTheSendingDoesNotRepeatAnyEmail() {
+        List<String> sent = new CopyOnWriteArrayList<>();
+        for (String recipient : List.of("first@example.test", email, "third@example.test")) {
+            publisher.publish(EventType.LOAN_CREATED, recipient, "subject", "body");
+        }
+        doAnswer(call -> {
+            sent.add(call.getArgument(0));
+            if (sent.size() == 1) {
+                assertThat(erasure().get(20, TimeUnit.SECONDS)).isEqualTo(204);
+            }
+            return null;
+        }).when(emailService).enviarEmail(any(), any(), any(), any());
+
+        publisher.processPendingEvents();
+        publisher.processPendingEvents();
+
+        assertThat(sent).containsExactly("first@example.test", "third@example.test");
+        assertThat(jdbc.queryForList("SELECT recipient_email || ' ' || status FROM outbox_event ORDER BY id",
+                String.class)).containsExactly("first@example.test SENT", "third@example.test SENT");
+    }
+
+    /** Uma vez por dia, na hora em que o servidor estiver acordado. */
+    @Test
+    void theDailyRunRemovesExpiredLogs() {
+        accessLog("someone", OffsetDateTime.now().minusDays(40));
+        accessLog("someone", OffsetDateTime.now());
+
+        dailyJobs.runDueJobs();
+
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM access_log", Long.class)).isEqualTo(1);
+        accessLog("someone", OffsetDateTime.now().minusDays(40));
+        dailyJobs.runDueJobs();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM access_log", Long.class)).isEqualTo(2);
+    }
+
+    /** O job roda na transação do dia, mas cada lote confirma sozinho e não segura a tabela. */
+    @Test
+    void eachBatchOfLogsIsCommittedOnItsOwn() {
+        accessLog("someone", NOW.minusYears(1));
+
+        transaction.executeWithoutResult(status -> {
+            recordsService.removeExpiredLogs(NOW);
+            status.setRollbackOnly();
+        });
+
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM access_log", Long.class)).isZero();
+    }
+
+    private void storageIsTheFolder() {
+        LocalFilesystemStorageProvider real = new LocalFilesystemStorageProvider();
+        ReflectionTestUtils.setField(real, "baseDir", folder.toString());
+        ReflectionTestUtils.setField(real, "publicUrl", STORAGE_URL);
+        doAnswer(call -> {
+            real.delete(call.getArgument(0), call.getArgument(1));
+            return null;
+        }).when(storage).delete(any(), any());
+    }
+
+    private void photoIs(String address) {
+        jdbc.update("UPDATE reader SET avatar_url = ? WHERE id = ?", address, reader.getId());
+    }
+
+    private String storedPhoto() {
+        return readerRepository.findById(reader.getId()).orElseThrow().getAvatarUrl();
+    }
+
+    private CompletableFuture<Integer> erasure() {
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                return anonymize(admin, number).andReturn().getResponse().getStatus();
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        });
+    }
+
+    private void waitForALock(CompletableFuture<?> running) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        while (!someoneWaitsForALock()) {
+            assertThat(running).as("ended before it reached the locked table").isNotDone();
+            assertThat(System.nanoTime()).as("never waited").isLessThan(deadline);
+            Thread.onSpinWait();
+        }
+    }
+
+    private void signedIn(String actor, String role) {
+        jdbc.update("INSERT INTO access_log (actor, actor_role, event, channel, result, occurred_at)"
+                + " VALUES (?, ?, 'LOGIN', 'WEB', 'SUCCESS', ?)", actor, role, NOW);
+        jdbc.update("INSERT INTO audit_log (actor, actor_role, action, result, occurred_at)"
+                + " VALUES (?, ?, 'REQUEST_CREATED', 'SUCCESS', ?)", actor, role, NOW);
+    }
+
+    private List<String> logRows() {
+        return jdbc.queryForList("SELECT to_jsonb(a)::text FROM access_log a"
+                + " UNION ALL SELECT to_jsonb(a)::text FROM audit_log a", String.class);
     }
 
     private ResultActions export(AppUser caller) throws Exception {

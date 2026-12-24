@@ -1,6 +1,7 @@
 package br.com.lumilivre.api.service.infra.storage;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -22,6 +23,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -36,8 +38,8 @@ class SupabaseStorageProviderTest {
             (byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x00 };
 
     private static final String OWN_NAME = "0b8f7f5e-6f0b-4c43-9b55-3f1a2f0c9d11_photo.png";
-    private static final String OWN_FILE =
-            "http://supabase.test/storage/v1/object/public/avatars/avatars/" + OWN_NAME;
+    private static final String FOLDER = "http://supabase.test/storage/v1/object/public/avatars/avatars/";
+    private static final String OWN_FILE = FOLDER + OWN_NAME;
 
     private HttpClient httpClient;
     private SupabaseStorageProvider provider;
@@ -211,18 +213,65 @@ class SupabaseStorageProviderTest {
                 .hasMessageContaining("500");
     }
 
+    /** Antes de agosto de 2026 o nome original ia inteiro para o storage, codificado no endereço. */
+    @ParameterizedTest
+    @CsvSource({
+            "logo.png, logo.png",
+            "Foto%20Jo%C3%A3o%20%281%29.png, Foto%20Jo%C3%A3o%20%281%29.png",
+            "Foto João.png, Foto%20Jo%C3%A3o.png",
+            "a+b.png, a%2Bb.png",
+            "100%25.png, 100%25.png"})
+    void deleteRemovesAFileWithAnOldName(String inTheAddress, String requested) throws Exception {
+        stubResponse(200, "");
+
+        provider.delete(FOLDER + inTheAddress, StorageBucket.AVATARS);
+
+        ArgumentCaptor<HttpRequest> request = ArgumentCaptor.forClass(HttpRequest.class);
+        verify(httpClient).sendAsync(request.capture(), any(HttpResponse.BodyHandler.class));
+        assertThat(request.getValue().uri().toString())
+                .isEqualTo("http://supabase.test/storage/v1/object/avatars/avatars/" + requested);
+    }
+
     @ParameterizedTest
     @NullSource
     @ValueSource(strings = {
             "https://i.pravatar.cc/150?img=3",
-            "http://supabase.test/storage/v1/object/public/avatars/avatars/logo.png",
-            "http://supabase.test/storage/v1/object/public/avatars/avatars/../covers/" + OWN_NAME,
-            "http://supabase.test/storage/v1/object/public/covers/covers/" + OWN_NAME,
+            "http://supabase.test.other.test/storage/v1/object/public/avatars/avatars/" + OWN_NAME,
             "http://other.test/storage/v1/object/public/avatars/avatars/" + OWN_NAME})
-    void deleteIgnoresFilesThisServiceDidNotCreate(String url) {
+    void deleteIgnoresAnAddressOutsideTheStorage(String url) {
         provider.delete(url, StorageBucket.AVATARS);
 
         verifyNoInteractions(httpClient);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            FOLDER,
+            FOLDER + "..",
+            FOLDER + "%2E%2E",
+            FOLDER + "../covers/" + OWN_NAME,
+            FOLDER + "..%2Fcovers%2Fphoto.png",
+            FOLDER + "sub/photo.png",
+            FOLDER + "sub%5Cphoto.png",
+            FOLDER + "photo.png?version=2",
+            FOLDER + "photo.png#top",
+            FOLDER + "photo%00.png",
+            FOLDER + "photo%FF.png",
+            FOLDER + "100%.png",
+            "https://SUPABASE.test/storage/v1/object/public/avatars/avatars/" + OWN_NAME,
+            "http://supabase.test/storage/v1/object/public/covers/covers/" + OWN_NAME})
+    void deleteReportsAnAddressOfTheStorageItCannotRecognise(String url) {
+        assertThatThrownBy(() -> provider.delete(url, StorageBucket.AVATARS)).isInstanceOf(StorageException.class);
+
+        verifyNoInteractions(httpClient);
+    }
+
+    /** O arquivo já não está lá: é o que a remoção queria. */
+    @Test
+    void deleteAcceptsAFileThatIsAlreadyGone() throws Exception {
+        stubResponse(400, "{\"statusCode\":\"404\",\"error\":\"not_found\",\"message\":\"Object not found\"}");
+
+        assertThatCode(() -> provider.delete(OWN_FILE, StorageBucket.AVATARS)).doesNotThrowAnyException();
     }
 
     private void httpClientAnswersAgain() throws Exception {

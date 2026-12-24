@@ -23,6 +23,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.invocation.InvocationOnMock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 import br.com.lumilivre.api.config.MessageResolver;
 import br.com.lumilivre.api.domain.policy.BookAvailabilityPolicy.BookAvailabilityViolationException;
@@ -70,6 +71,9 @@ class LoanRequestServiceTest {
 
     @Mock
     private MessageResolver messages;
+
+    @Mock
+    private JdbcTemplate jdbc;
 
     @InjectMocks
     private LoanRequestService service;

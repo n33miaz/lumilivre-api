@@ -7,8 +7,10 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Locale;
-import java.util.Objects;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.slf4j.Logger;
@@ -16,8 +18,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionOperations;
 
@@ -53,6 +55,12 @@ public class ReaderRecordsService {
 
     /** Gravado no banco, então não depende do idioma de quem fez o pedido. */
     static final String ANONYMIZED_NAME = "Leitor anonimizado";
+
+    private static final String FAILED_SIGN_IN =
+            "event = 'LOGIN_FAILED' AND COALESCE(actor_role, 'ANONYMOUS') = 'ANONYMOUS'";
+    private static final String READER_SESSION = "actor_role = 'ROLE_READER'";
+    private static final String ACTION_ON_A_PERSON = "starts_with(action, 'READER_') OR starts_with(action, 'USER_')"
+            + " OR action IN ('LOAN_CREATED', 'REQUEST_CREATED', 'RESERVATION_CREATED')";
 
     private static final int LOG_BATCH_SIZE = 1000;
 
@@ -175,6 +183,27 @@ public class ReaderRecordsService {
         }
     }
 
+    /** Só a anonimização grava este nome, então ele é a marca de que ela aconteceu. */
+    static boolean wasErased(String fullName) {
+        return ANONYMIZED_NAME.equals(fullName);
+    }
+
+    /**
+     * Recusa gravar algo novo para um leitor já anonimizado. A leitura espera uma
+     * anonimização em andamento e, até o commit, segura a próxima; é a mesma trava
+     * da chave estrangeira, então não disputa com empréstimos nem devoluções.
+     */
+    static void refuseErased(JdbcTemplate jdbc, UUID readerId) {
+        if (jdbc.queryForList("SELECT full_name FROM reader WHERE id = ? FOR KEY SHARE", String.class, readerId)
+                .stream().anyMatch(ReaderRecordsService::wasErased)) {
+            throw alreadyErased();
+        }
+    }
+
+    static BusinessRuleException alreadyErased() {
+        return BusinessRuleException.ofKey("reader.anonymize.already-erased");
+    }
+
     private record Identity(UUID id, String fullName, String cpf, String phone, String email, String accountEmail,
             String photo) {
     }
@@ -239,38 +268,75 @@ public class ReaderRecordsService {
     /**
      * E-mails guardam o destinatário, e a trilha de acessos guarda o que foi
      * digitado no login: e-mail, CPF ou telefone, com ou sem pontuação. A linha da
-     * trilha fica, com a matrícula no lugar.
+     * trilha fica, com a matrícula no lugar. Um valor que também é de outra pessoa
+     * fica como está: a linha pode ser dela.
      */
     private void eraseFromMessagesAndLogs(Identity reader, String registrationNumber) {
-        Stream.of(reader.email(), reader.accountEmail()).filter(ReaderRecordsService::hasText).distinct()
-                .forEach(email -> {
-                    jdbc.update("DELETE FROM outbox_event WHERE lower(recipient_email) = lower(?)", email);
-                    forgetInErrors(email);
-                });
-        if (hasText(reader.cpf())) {
-            forgetInErrors(reader.cpf());
-        }
-        Stream.of(reader.fullName(), reader.email(), reader.accountEmail(), reader.cpf(), reader.phone())
-                .filter(ReaderRecordsService::hasText)
-                .filter(value -> !value.equals(ANONYMIZED_NAME) && !value.equalsIgnoreCase(registrationNumber))
-                .distinct()
-                .forEach(value -> replaceInLogs("lower(trim(%s)) = lower(trim(?))", value, registrationNumber));
-        Stream.of(reader.cpf(), reader.phone()).filter(Objects::nonNull)
-                .map(value -> value.replaceAll("\\D", ""))
-                .filter(digits -> digits.length() >= 8)
-                .distinct()
-                .forEach(digits -> replaceInLogs(
-                        "%1$s ~ '^[0-9 ().+/-]+$' AND regexp_replace(%1$s, '[^0-9]', '', 'g') = ?",
-                        digits, registrationNumber));
-    }
+        Set<String> emails = distinctTexts(reader.email(), reader.accountEmail());
+        emails.forEach(email ->
+                jdbc.update("DELETE FROM outbox_event WHERE lower(recipient_email) = lower(?)", email));
 
-    private void replaceInLogs(String condition, String value, String replacement) {
-        for (String table : List.of("access_log", "audit_log")) {
-            for (String column : List.of("actor", "target_id")) {
-                jdbc.update("UPDATE " + table + " SET " + column + " = ? WHERE " + condition.formatted(column),
-                        replacement, value);
+        Set<String> numbers = distinctTexts(reader.cpf(), reader.phone());
+        Set<String> values = distinctTexts(reader.fullName(), reader.email(), reader.accountEmail(), reader.cpf(),
+                reader.phone());
+        values.remove(registrationNumber);
+        values.removeIf(ReaderRecordsService::wasErased);
+        int kept = 0;
+        for (String value : values) {
+            String digits = numbers.contains(value) || value.matches("[0-9 ().+/-]+")
+                    ? value.replaceAll("\\D", "") : "";
+            if (belongsToSomebodyElse(reader.id(), value, digits)) {
+                kept++;
+                continue;
+            }
+            boolean login = emails.contains(value);
+            if (login || value.equals(reader.cpf())) {
+                forgetInErrors(value);
+            }
+            replaceInLogs("lower(trim(%s)) = lower(trim(?))", value, login, registrationNumber);
+            if (numbers.contains(value) && digits.length() >= 8) {
+                replaceInLogs("%1$s ~ '^[0-9 ().+/-]+$' AND regexp_replace(%1$s, '[^0-9]', '', 'g') = ?",
+                        digits, false, registrationNumber);
             }
         }
+        if (kept > 0) {
+            log.info("Reader erasure: {} value(s) left in the logs because somebody else has them too.", kept);
+        }
+    }
+
+    private boolean belongsToSomebodyElse(UUID readerId, String value, String digits) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM app_user
+                               WHERE reader_id IS DISTINCT FROM ? AND lower(trim(email::text)) = lower(trim(?)))
+                    OR EXISTS (SELECT 1 FROM reader
+                               WHERE id <> ? AND (lower(trim(?)) IN (lower(trim(email::text)),
+                                                                     lower(trim(registration_number)))
+                                   OR NULLIF(?, '') IN (registration_number,
+                                                        regexp_replace(cpf, '[^0-9]', '', 'g'),
+                                                        regexp_replace(phone_number, '[^0-9]', '', 'g'))))
+                """, Boolean.class, readerId, value, readerId, value, digits));
+    }
+
+    /**
+     * Só as linhas que podem ser deste leitor. O ator é o texto digitado num login
+     * recusado ou, com o e-mail, a sessão do próprio leitor; nunca a da equipe. O
+     * alvo é trocado quando a ação é sobre uma pessoa: um código de exemplar, por
+     * exemplo, pode ser igual a um telefone.
+     */
+    private void replaceInLogs(String condition, String value, boolean login, String replacement) {
+        replaceInLog("access_log", "actor", FAILED_SIGN_IN, condition, value, replacement);
+        replaceInLog("access_log", "target_id", "event = 'ACCESS_DENIED'", condition, value, replacement);
+        replaceInLog("audit_log", "target_id", ACTION_ON_A_PERSON, condition, value, replacement);
+        if (login) {
+            replaceInLog("access_log", "actor", READER_SESSION, condition, value, replacement);
+            replaceInLog("audit_log", "actor", READER_SESSION, condition, value, replacement);
+        }
+    }
+
+    private void replaceInLog(String table, String column, String rows, String condition, String value,
+            String replacement) {
+        jdbc.update("UPDATE " + table + " SET " + column + " = ? WHERE (" + rows + ") AND "
+                + condition.formatted(column), replacement, value);
     }
 
     /** Linhas antigas podem trazer a mensagem do banco, que cita o valor recusado. */
@@ -292,22 +358,15 @@ public class ReaderRecordsService {
     }
 
     /**
-     * Na subida e a cada intervalo, como os jobs do dia: o servidor dorme sem
-     * tráfego. Fica fora do {@link DailyJobRunner} para cada lote ter o próprio
-     * commit; rodar de novo no mesmo dia não encontra nada para apagar.
-     */
-    @Scheduled(fixedDelayString = "${app.jobs.interval:1h}")
-    public void removeExpiredLogs() {
-        removeExpiredLogs(OffsetDateTime.now());
-    }
-
-    /**
      * Remove das duas trilhas o que passou do prazo configurado; sem prazo, nada
      * sai. O dia do limite fica inteiro, no fuso da biblioteca, para o resultado
      * não depender da hora em que o job roda.
      *
+     * <p>Fora da transação de quem chama, para cada lote confirmar sozinho.
+     *
      * @return quantas linhas saíram
      */
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public int removeExpiredLogs(OffsetDateTime now) {
         if (logRetentionDays == null) {
             return 0;
@@ -333,7 +392,8 @@ public class ReaderRecordsService {
         return total;
     }
 
-    private static boolean hasText(String value) {
-        return value != null && !value.isBlank();
+    private static Set<String> distinctTexts(String... values) {
+        return Stream.of(values).filter(value -> value != null && !value.isBlank())
+                .collect(Collectors.toCollection(() -> new TreeSet<>(String.CASE_INSENSITIVE_ORDER)));
     }
 }

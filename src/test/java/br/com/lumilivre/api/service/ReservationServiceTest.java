@@ -23,6 +23,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.invocation.InvocationOnMock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 import br.com.lumilivre.api.config.MessageResolver;
 import br.com.lumilivre.api.enums.ReservationStatus;
@@ -56,6 +57,9 @@ class ReservationServiceTest {
 
     @Mock
     private MessageResolver messages;
+
+    @Mock
+    private JdbcTemplate jdbc;
 
     @InjectMocks
     private ReservationService service;

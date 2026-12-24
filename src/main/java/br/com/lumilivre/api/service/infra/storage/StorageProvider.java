@@ -31,11 +31,11 @@ public interface StorageProvider {
     String upload(MultipartFile file, StorageBucket bucket);
 
     /**
-     * Remove o arquivo de {@code url}, desde que {@link #upload} o tenha criado
-     * neste {@code bucket}. Qualquer outro endereço (externo, de outro bucket,
-     * nulo) é ignorado.
+     * Remove o arquivo de {@code url}, que está direto na pasta do {@code bucket}.
+     * Um endereço nulo ou de fora deste storage não tem o que remover e é ignorado.
      *
-     * @throws StorageException quando a remoção falha.
+     * @throws StorageException quando a remoção falha ou o endereço é deste storage
+     *                          mas não aponta um arquivo do {@code bucket}.
      */
     void delete(String url, StorageBucket bucket);
 }
