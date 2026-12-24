@@ -7,6 +7,7 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
@@ -170,7 +171,13 @@ public class ReaderRecordsService {
         if (!registrationNumber.equals(confirmation)) {
             throw BusinessRuleException.ofKey("reader.anonymize.confirmation-mismatch");
         }
-        String photo = transaction.execute(status -> erase(registrationNumber));
+        Optional<Erased> erased;
+        do {
+            // Espera quem está usando o leitor sem segurar nenhum livro.
+            transaction.executeWithoutResult(status -> lock(registrationNumber));
+            erased = transaction.execute(status -> erase(registrationNumber));
+        } while (erased.isEmpty());
+        String photo = erased.get().photo();
         while (photo != null) {
             String removed = photo;
             try {
@@ -208,8 +215,27 @@ public class ReaderRecordsService {
             String photo) {
     }
 
-    /** @return o endereço da foto que ainda precisa sair do storage, ou {@code null} */
-    private String erase(String registrationNumber) {
+    /** @param photo endereço da foto que ainda precisa sair do storage, ou {@code null} */
+    private record Erased(String photo) {
+    }
+
+    /**
+     * Trava primeiro os livros das reservas abertas e só depois o leitor, na ordem
+     * da fila de reservas. Um empréstimo pode já segurar o leitor e esperar o livro,
+     * então aqui o leitor nunca é esperado com um livro na mão.
+     *
+     * @return vazio, sem nada gravado, quando é preciso tentar de novo: o leitor está
+     *         em uso ou ganhou uma reserva depois da leitura dos livros
+     */
+    private Optional<Erased> erase(String registrationNumber) {
+        List<UUID> books = booksWithOpenReservations(registrationNumber);
+        books.forEach(reservationRepository::lockBook);
+        List<UUID> free = jdbc.queryForList(
+                "SELECT id FROM reader WHERE registration_number = ? FOR UPDATE SKIP LOCKED", UUID.class,
+                registrationNumber);
+        if (free.isEmpty() || !books.containsAll(booksWithOpenReservations(registrationNumber))) {
+            return Optional.empty();
+        }
         Identity reader = lock(registrationNumber);
         if (Boolean.TRUE.equals(jdbc.queryForObject(
                 "SELECT EXISTS (SELECT 1 FROM loan WHERE reader_id = ? AND status IN ('ACTIVE', 'OVERDUE'))",
@@ -231,7 +257,14 @@ public class ReaderRecordsService {
                 WHERE id = ? AND (full_name <> ? OR num_nonnulls(cpf, email, phone_number, birth_date, postal_code,
                        street, street_number, address_complement, district, city, state_code) > 0)
                 """, ANONYMIZED_NAME, reader.id(), ANONYMIZED_NAME);
-        return reader.photo();
+        return Optional.of(new Erased(reader.photo()));
+    }
+
+    private List<UUID> booksWithOpenReservations(String registrationNumber) {
+        return jdbc.queryForList("""
+                SELECT DISTINCT v.book_id FROM reservation v JOIN reader r ON r.id = v.reader_id
+                WHERE r.registration_number = ? AND v.status IN ('WAITING', 'READY') ORDER BY v.book_id
+                """, UUID.class, registrationNumber);
     }
 
     /**

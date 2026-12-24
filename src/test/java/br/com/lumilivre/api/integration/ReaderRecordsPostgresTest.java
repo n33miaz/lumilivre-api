@@ -83,6 +83,7 @@ import br.com.lumilivre.api.repository.ReservationRepository;
 import br.com.lumilivre.api.service.AuthService;
 import br.com.lumilivre.api.service.DailyJobRunner;
 import br.com.lumilivre.api.service.LoanRequestService;
+import br.com.lumilivre.api.service.LoanService;
 import br.com.lumilivre.api.service.OutboxPublisherService;
 import br.com.lumilivre.api.service.ReaderRecordsService;
 import br.com.lumilivre.api.service.ReaderService;
@@ -143,6 +144,7 @@ class ReaderRecordsPostgresTest {
     @Autowired private JdbcTemplate jdbc;
     @Autowired private TransactionTemplate transaction;
     @Autowired private ReaderService readerService;
+    @Autowired private LoanService loanService;
     @Autowired private LoanRequestService requestService;
     @Autowired private ReservationService reservationService;
     @Autowired private OutboxPublisherService publisher;
@@ -575,6 +577,59 @@ class ReaderRecordsPostgresTest {
         assertThat(requestRepository.count()).isZero();
         assertThat(reservationRepository.count()).isZero();
         assertThat(columnsWith(email)).isEmpty();
+    }
+
+    enum Desk { LOAN, LOAN_AFTER_A_PENALTY, RETURN, DAILY_JOB }
+
+    /** O balcão já segura o livro, ou o leitor, quando a anonimização começa: os dois terminam. */
+    @ParameterizedTest
+    @EnumSource(Desk.class)
+    void theErasureAndTheDeskNeverBlockEachOther(Desk desk) throws Exception {
+        jdbc.update("UPDATE reader SET penalty_code = NULL, penalty_expires_at = NULL");
+        Reader next = readerRepository.save(Reader.builder()
+                .registrationNumber(shortId()).fullName("Grace Hopper").build());
+        Reservation own = reservation(reader,
+                desk == Desk.RETURN ? ReservationStatus.WAITING : ReservationStatus.READY, 1);
+        jdbc.update("UPDATE reservation SET expires_at = now() + CAST(? AS interval)",
+                desk == Desk.DAILY_JOB ? "-1 hour" : "1 day");
+        Reservation waiting = reservation(next, ReservationStatus.WAITING, 2);
+        UUID returned = desk == Desk.RETURN ? loanToAnotherReader() : null;
+
+        CompletableFuture<Integer> erasure = transaction.execute(status -> {
+            if (desk == Desk.LOAN_AFTER_A_PENALTY) {
+                jdbc.update("UPDATE reader SET penalty_expires_at = NULL WHERE id = ?", reader.getId());
+            } else {
+                reservationRepository.lockBook(copy.getBook().getId());
+            }
+            CompletableFuture<Integer> running = erasure();
+            waitForALock(running);
+            switch (desk) {
+                case LOAN, LOAN_AFTER_A_PENALTY -> loanService.cadastrar(
+                        br.com.lumilivre.api.dto.loan.LoanRequest.builder().readerRegistrationNumber(number)
+                                .copyCode(copy.getCopyCode()).borrowedAt(OffsetDateTime.now())
+                                .dueAt(OffsetDateTime.now().plusDays(14)).build());
+                case RETURN -> loanService.concluirEmprestimo(returned);
+                case DAILY_JOB -> reservationService.expirarReservasVencidas();
+            }
+            return running;
+        });
+
+        boolean lent = desk == Desk.LOAN || desk == Desk.LOAN_AFTER_A_PENALTY;
+        assertThat(erasure.get(20, TimeUnit.SECONDS)).isEqualTo(lent ? 400 : 204);
+        assertThat(statusOf(own)).isEqualTo(switch (desk) {
+            case LOAN, LOAN_AFTER_A_PENALTY -> ReservationStatus.FULFILLED;
+            case RETURN -> ReservationStatus.CANCELLED;
+            case DAILY_JOB -> ReservationStatus.EXPIRED;
+        });
+        assertThat(statusOf(waiting)).isEqualTo(lent ? ReservationStatus.WAITING : ReservationStatus.READY);
+    }
+
+    private UUID loanToAnotherReader() {
+        Reader other = readerRepository.save(Reader.builder()
+                .registrationNumber(shortId()).fullName("Mary Somerville").build());
+        jdbc.update("UPDATE book_copy SET status = 'BORROWED' WHERE id = ?", copy.getId());
+        return loanRepository.save(Loan.builder().reader(other).bookCopy(copy).status(LoanStatus.ACTIVE)
+                .borrowedAt(OffsetDateTime.now().minusDays(1)).dueAt(OffsetDateTime.now().plusDays(1)).build()).getId();
     }
 
     /** Três e-mails na fila, o segundo para o leitor, que é apagado enquanto o primeiro sai. */
