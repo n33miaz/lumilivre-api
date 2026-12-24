@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -29,7 +30,7 @@ class LocalFilesystemStorageProviderTest {
     @Test
     void uploadWritesFileToBucketFolderAndReturnsPublicUrl() throws Exception {
         MockMultipartFile file = new MockMultipartFile(
-                "file", "capa.png", "image/png", "fake-bytes".getBytes());
+                "file", "capa.png", "image/png", TestPictures.image("png"));
 
         String url = provider.upload(file, StorageBucket.COVERS);
 
@@ -42,6 +43,38 @@ class LocalFilesystemStorageProviderTest {
     }
 
     @Test
+    void uploadStoresOnlyThePicture() throws Exception {
+        byte[] photo = TestPictures.jpegWith(TestPictures.segment(0xFE, "note".getBytes()));
+
+        provider.upload(new MockMultipartFile("file", "photo.jpg", "image/jpeg", photo), StorageBucket.AVATARS);
+
+        assertThat(storedIn("avatars")).isEqualTo(TestPictures.image("jpg"));
+    }
+
+    @Test
+    void uploadRejectsACutPictureAndStoresNothing() throws Exception {
+        byte[] cut = Arrays.copyOf(TestPictures.image("jpg"), 200);
+
+        assertThatThrownBy(() -> provider.upload(
+                new MockMultipartFile("file", "photo.jpg", "image/jpeg", cut), StorageBucket.AVATARS))
+                .isInstanceOf(StorageException.class)
+                .hasMessageContaining("image");
+
+        try (var files = Files.walk(tempDir)) {
+            assertThat(files.filter(Files::isRegularFile)).isEmpty();
+        }
+    }
+
+    @Test
+    void uploadStoresAThesisAsSent() throws Exception {
+        byte[] pdf = "%PDF-1.7 content".getBytes();
+
+        provider.upload(new MockMultipartFile("file", "tcc.pdf", "application/pdf", pdf), StorageBucket.THESES);
+
+        assertThat(storedIn("theses")).isEqualTo(pdf);
+    }
+
+    @Test
     void uploadRejectsEmptyFile() {
         MockMultipartFile empty = new MockMultipartFile("file", "x.png", "image/png", new byte[0]);
         assertThatThrownBy(() -> provider.upload(empty, StorageBucket.AVATARS))
@@ -49,10 +82,28 @@ class LocalFilesystemStorageProviderTest {
                 .hasMessageContaining("empty");
     }
 
+    /** A mesma conferência do provider remoto. */
+    @Test
+    void uploadRejectsATypeThatIsNotAccepted() throws Exception {
+        assertThatThrownBy(() -> provider.upload(
+                new MockMultipartFile("file", "logo.png", "image/png", "<svg/>".getBytes()), StorageBucket.COVERS))
+                .isInstanceOf(StorageException.class)
+                .hasMessage("Only raster image files (PNG, JPEG, WEBP, GIF) are allowed. SVG is not accepted.");
+        assertThatThrownBy(() -> provider.upload(
+                new MockMultipartFile("file", "tcc.pdf", "application/pdf", TestPictures.image("png")),
+                StorageBucket.THESES))
+                .isInstanceOf(StorageException.class)
+                .hasMessage("Only PDF files are allowed for documents.");
+
+        try (var files = Files.walk(tempDir)) {
+            assertThat(files.filter(Files::isRegularFile)).isEmpty();
+        }
+    }
+
     @Test
     void uploadSanitizesObjectName() throws Exception {
         MockMultipartFile file = new MockMultipartFile(
-                "file", "arquivo com espaço & símbolos.pdf", "application/pdf", "x".getBytes());
+                "file", "arquivo com espaço & símbolos.pdf", "application/pdf", "%PDF-1.7".getBytes());
 
         String url = provider.upload(file, StorageBucket.THESES);
 
@@ -64,7 +115,7 @@ class LocalFilesystemStorageProviderTest {
     @Test
     void deleteRemovesOnlyFilesCreatedByUpload() throws Exception {
         String url = provider.upload(new MockMultipartFile(
-                "file", "photo.png", "image/png", "x".getBytes()), StorageBucket.AVATARS);
+                "file", "photo.png", "image/png", TestPictures.image("png")), StorageBucket.AVATARS);
         Path other = Files.writeString(tempDir.resolve("avatars").resolve("logo.png"), "x");
 
         provider.delete("http://localhost:8080/storage/avatars/logo.png", StorageBucket.AVATARS);
@@ -79,5 +130,11 @@ class LocalFilesystemStorageProviderTest {
     @Test
     void nameIsLocal() {
         assertThat(provider.name()).isEqualTo("local");
+    }
+
+    private byte[] storedIn(String folder) throws Exception {
+        try (var files = Files.list(tempDir.resolve(folder))) {
+            return Files.readAllBytes(files.findFirst().orElseThrow());
+        }
     }
 }

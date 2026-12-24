@@ -40,15 +40,13 @@ public class LocalFilesystemStorageProvider implements StorageProvider {
 
     @Override
     public String upload(MultipartFile file, StorageBucket bucket) {
-        if (file == null || file.isEmpty()) {
-            throw new StorageException("The file is empty.");
-        }
+        StorableFile storable = StorableFile.of(file, bucket);
         try {
             Path bucketDir = Paths.get(baseDir, bucket.folder());
             Files.createDirectories(bucketDir);
             String objectName = StoredObject.newName(file.getOriginalFilename());
             Path target = bucketDir.resolve(objectName);
-            file.transferTo(target.toFile());
+            Files.write(target, storable.content());
             String url = folderUrl(bucket) + objectName;
             log.debug("Local storage upload bucket={} path={} url={}", bucket, target, url);
             return url;
