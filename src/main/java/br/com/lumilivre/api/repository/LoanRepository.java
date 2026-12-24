@@ -38,20 +38,9 @@ public interface LoanRepository extends JpaRepository<Loan, UUID> {
 
     List<Loan> findByStatusAndDueAtBefore(LoanStatus status, OffsetDateTime now);
 
-    /**
-     * Marca numa unica instrucao: um emprestimo devolvido ao mesmo tempo ja nao
-     * esta ACTIVE e fica como a equipe deixou. O gatilho da tabela cuida do
-     * {@code updated_at}.
-     *
-     * @return quantos emprestimos passaram a OVERDUE
-     */
+    /** Uma so instrucao: o emprestimo devolvido ao mesmo tempo ja nao esta ACTIVE e fica como esta. */
     @Modifying(flushAutomatically = true)
-    @Query("""
-            UPDATE Loan e
-               SET e.status = br.com.lumilivre.api.enums.LoanStatus.OVERDUE
-             WHERE e.status = br.com.lumilivre.api.enums.LoanStatus.ACTIVE
-               AND e.dueAt < :limit
-            """)
+    @Query("UPDATE Loan e SET e.status = OVERDUE WHERE e.status = ACTIVE AND e.dueAt < :limit")
     int markOverdueDueBefore(@Param("limit") OffsetDateTime limit);
 
     List<Loan> findByStatusAndDueAtGreaterThanEqual(LoanStatus status, OffsetDateTime now);

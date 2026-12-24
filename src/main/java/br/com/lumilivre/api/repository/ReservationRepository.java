@@ -29,21 +29,9 @@ public interface ReservationRepository extends JpaRepository<Reservation, UUID> 
 
     List<Reservation> findByStatusAndExpiresAtBefore(ReservationStatus status, OffsetDateTime now);
 
-    /**
-     * Expira so se a reserva ainda espera a retirada: a cancelada ou retirada
-     * depois da leitura do job fica como esta. A entidade ja carregada na sessao
-     * nao e atualizada.
-     *
-     * @return 1 quando esta chamada expirou a reserva, 0 quando nao
-     */
+    /** Devolve 1 se expirou; 0 se a reserva foi cancelada ou retirada depois da leitura do job. */
     @Modifying(flushAutomatically = true)
-    @Query("""
-            UPDATE Reservation r
-               SET r.status = br.com.lumilivre.api.enums.ReservationStatus.EXPIRED
-             WHERE r.id = :id
-               AND r.status = br.com.lumilivre.api.enums.ReservationStatus.READY
-               AND r.expiresAt < :now
-            """)
+    @Query("UPDATE Reservation r SET r.status = EXPIRED WHERE r.id = :id AND r.status = READY AND r.expiresAt < :now")
     int expireIfReady(@Param("id") UUID id, @Param("now") OffsetDateTime now);
 
     long countByStatus(ReservationStatus status);
