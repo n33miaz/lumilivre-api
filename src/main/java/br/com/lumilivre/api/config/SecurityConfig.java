@@ -266,6 +266,13 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/api/readers/{registrationNumber}/avatar")
                                 .hasAnyRole("ADMIN", "LIBRARIAN", "READER")
 
+                        // Dados do próprio leitor: a matrícula é conferida pelo
+                        // @CanAccessReader. Apagar é só do ADMIN.
+                        .requestMatchers(HttpMethod.GET, "/api/readers/{registrationNumber}/export")
+                                .hasAnyRole("ADMIN", "LIBRARIAN", "READER")
+                        .requestMatchers(HttpMethod.POST, "/api/readers/{registrationNumber}/anonymize")
+                                .hasRole("ADMIN")
+
                         .requestMatchers(HttpMethod.PUT, "/api/loans/*/renew")
                                 .hasAnyRole("ADMIN", "LIBRARIAN", "READER")
 

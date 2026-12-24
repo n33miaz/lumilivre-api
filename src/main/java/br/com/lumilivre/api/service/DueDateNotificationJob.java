@@ -63,7 +63,7 @@ public class DueDateNotificationJob {
                 .map(loan -> messages.resolve(reminderKey(loan, today) + ".body", locale,
                         loan.getBookCopy().getBook().getTitle()))
                 .collect(Collectors.joining("\n"));
-        outboxPublisher.publish(EventType.LOAN_REMINDER, reader.getEmail(), subject, body, locale);
+        outboxPublisher.publishToReader(EventType.LOAN_REMINDER, reader, subject, body, locale);
     }
 
     /**

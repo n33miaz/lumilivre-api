@@ -16,6 +16,7 @@ import static org.mockito.Mockito.when;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.HashMap;
 import java.util.Map;
@@ -47,6 +48,9 @@ class DailyJobRunnerTest {
     private DueDateNotificationJob reminders;
 
     @Mock
+    private ReaderRecordsService readerRecords;
+
+    @Mock
     private JobRunRepository jobRuns;
 
     private final Map<String, JobRun> rows = new HashMap<>();
@@ -63,12 +67,13 @@ class DailyJobRunnerTest {
         // Outra subida no mesmo dia: 23:59 em Sao Paulo, ja dia 11 em UTC.
         runAt("2026-05-11T02:59:00Z");
 
-        InOrder order = inOrder(overdueMarker, reservations, reminders);
+        InOrder order = inOrder(overdueMarker, reservations, reminders, readerRecords);
         order.verify(overdueMarker).marcarAtrasados(LocalDate.of(2026, 5, 10));
         order.verify(reservations).expirarReservasVencidas();
         order.verify(reminders).enviarLembretes(LocalDate.of(2026, 5, 10));
+        order.verify(readerRecords).removeExpiredLogs(OffsetDateTime.parse("2026-05-10T21:00:00Z"));
         order.verifyNoMoreInteractions();
-        assertThat(rows).hasSize(3);
+        assertThat(rows).hasSize(4);
         assertThat(rows.values()).allSatisfy(row -> {
             assertThat(row.getLastSuccessOn()).isEqualTo(LocalDate.of(2026, 5, 10));
             assertThat(row.getLastSuccessAt().toInstant()).isEqualTo(Instant.parse("2026-05-10T21:00:00Z"));
@@ -107,8 +112,8 @@ class DailyJobRunnerTest {
 
         runAt("2026-05-10T21:00:00Z");
 
-        verify(jobRuns, times(3)).lockIfFree(anyString());
-        verifyNoInteractions(overdueMarker, reservations, reminders);
+        verify(jobRuns, times(4)).lockIfFree(anyString());
+        verifyNoInteractions(overdueMarker, reservations, reminders, readerRecords);
     }
 
     @Test
@@ -136,7 +141,7 @@ class DailyJobRunnerTest {
     }
 
     private DailyJobRunner runner(String instant) {
-        return new DailyJobRunner(overdueMarker, reservations, reminders, jobRuns,
+        return new DailyJobRunner(overdueMarker, reservations, reminders, readerRecords, jobRuns,
                 TransactionOperations.withoutTransaction(), Clock.fixed(Instant.parse(instant), ZoneOffset.UTC));
     }
 }

@@ -13,6 +13,7 @@ import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -29,8 +30,10 @@ import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
+import java.sql.SQLException;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 @ControllerAdvice
@@ -38,6 +41,9 @@ import java.util.stream.Collectors;
 public class GlobalExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+    /** SQLSTATE de chave estrangeira recusada; o 23001 é o de RESTRICT a partir do PostgreSQL 18. */
+    private static final Set<String> RECORD_IN_USE_STATES = Set.of("23503", "23001");
 
     private final MessageResolver messages;
 
@@ -240,6 +246,37 @@ public class GlobalExceptionHandler {
             .path(extractPath(request))
             .correlationId(MDC.get("correlationId"))
             .code("CONCURRENT_CHANGE")
+            .build();
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+            .header("Content-Language", locale.toLanguageTag())
+            .body(body);
+    }
+
+    /**
+     * O banco recusou a gravação para não quebrar uma relação ou uma unicidade:
+     * 409, porque o pedido é válido e o conflito é com o que já está gravado. A
+     * mensagem do banco cita tabela e valores, então nem ela nem a exceção vão para
+     * a resposta ou para este log. Erros da mesma família que não são de restrição
+     * (SQLSTATE fora da classe 23, como texto longo demais) seguem como 500.
+     */
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ResponseEntity<ErrorResponse> handleRefusedConstraint(
+            DataIntegrityViolationException ex, Locale locale, WebRequest request) {
+        String state = ex.getMostSpecificCause() instanceof SQLException sql ? sql.getSQLState() : null;
+        if (state == null || !state.startsWith("23")) {
+            return handleGlobal(ex, locale, request);
+        }
+        log.warn("Restricao do banco recusou {} [correlationId={}, sqlState={}]",
+            extractPath(request), MDC.get("correlationId"), state);
+        boolean inUse = RECORD_IN_USE_STATES.contains(state);
+        ErrorResponse body = ErrorResponse.builder()
+            .status(HttpStatus.CONFLICT.value())
+            .error(messages.resolve("error.data-conflict.title", locale))
+            .message(messages.resolve(
+                inUse ? "error.record-in-use.message" : "error.data-conflict.message", locale))
+            .path(extractPath(request))
+            .correlationId(MDC.get("correlationId"))
+            .code(inUse ? "RECORD_IN_USE" : "DATA_CONFLICT")
             .build();
         return ResponseEntity.status(HttpStatus.CONFLICT)
             .header("Content-Language", locale.toLanguageTag())

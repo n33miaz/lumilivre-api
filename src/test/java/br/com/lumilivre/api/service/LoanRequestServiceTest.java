@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.AdditionalMatchers.not;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
@@ -24,6 +25,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.invocation.InvocationOnMock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 import br.com.lumilivre.api.config.MessageResolver;
 import br.com.lumilivre.api.domain.policy.BookAvailabilityPolicy.BookAvailabilityViolationException;
@@ -72,6 +74,9 @@ class LoanRequestServiceTest {
     @Mock
     private MessageResolver messages;
 
+    @Mock
+    private JdbcTemplate jdbc;
+
     @InjectMocks
     private LoanRequestService service;
 
@@ -112,7 +117,7 @@ class LoanRequestServiceTest {
                 .hasMessage("reader.not-found");
 
         verify(loanRequestRepository, never()).save(any());
-        verify(outboxPublisher, never()).publish(any(), any(), any(), any(), any());
+        verify(outboxPublisher, never()).publishToReader(any(), any(), any(), any(), any());
     }
 
     @Test
@@ -125,7 +130,7 @@ class LoanRequestServiceTest {
                 .hasMessage("book.copy.not-found");
 
         verify(loanRequestRepository, never()).save(any());
-        verify(outboxPublisher, never()).publish(any(), any(), any(), any(), any());
+        verify(outboxPublisher, never()).publishToReader(any(), any(), any(), any(), any());
     }
 
     @Test
@@ -147,9 +152,9 @@ class LoanRequestServiceTest {
         assertThat(captor.getValue().getBookCopy().getCopyCode()).isEqualTo("T001");
         assertThat(captor.getValue().getStatus()).isEqualTo(LoanRequestStatus.PENDING);
 
-        verify(outboxPublisher).publish(
+        verify(outboxPublisher).publishToReader(
                 eq(EventType.REQUEST_ACCEPTED),
-                eq("leitor@lumilivre.test"),
+                argThat(to -> "leitor@lumilivre.test".equals(to.getEmail())),
                 org.mockito.ArgumentMatchers.contains("recebida"),
                 org.mockito.ArgumentMatchers.contains("Livro Teste"),
                 any());
@@ -242,7 +247,7 @@ class LoanRequestServiceTest {
                 .hasMessage("book.copy.not-available");
 
         verify(loanRequestRepository, never()).save(any());
-        verify(outboxPublisher, never()).publish(any(), any(), any(), any(), any());
+        verify(outboxPublisher, never()).publishToReader(any(), any(), any(), any(), any());
     }
 
     @Test
@@ -263,9 +268,9 @@ class LoanRequestServiceTest {
         assertThat(requestCaptor.getValue().getDueAt()).isAfter(requestCaptor.getValue().getBorrowedAt());
 
         verify(loanRequestRepository).save(request);
-        verify(outboxPublisher).publish(
+        verify(outboxPublisher).publishToReader(
                 eq(EventType.REQUEST_ACCEPTED),
-                eq("leitor@lumilivre.test"),
+                argThat(to -> "leitor@lumilivre.test".equals(to.getEmail())),
                 org.mockito.ArgumentMatchers.contains("aceita"),
                 org.mockito.ArgumentMatchers.contains("aceita"),
                 any());
@@ -282,9 +287,9 @@ class LoanRequestServiceTest {
         assertThat(request.getStatus()).isEqualTo(LoanRequestStatus.REJECTED);
         verify(loanService, never()).cadastrar(any(br.com.lumilivre.api.dto.loan.LoanRequest.class));
         verify(loanRequestRepository).save(request);
-        verify(outboxPublisher).publish(
+        verify(outboxPublisher).publishToReader(
                 eq(EventType.REQUEST_REJECTED),
-                eq("leitor@lumilivre.test"),
+                argThat(to -> "leitor@lumilivre.test".equals(to.getEmail())),
                 org.mockito.ArgumentMatchers.contains("rejeitada"),
                 org.mockito.ArgumentMatchers.contains("rejeitada"),
                 any());
@@ -300,7 +305,7 @@ class LoanRequestServiceTest {
 
         verify(loanService, never()).cadastrar(any(br.com.lumilivre.api.dto.loan.LoanRequest.class));
         verify(loanRequestRepository, never()).save(any());
-        verify(outboxPublisher, never()).publish(any(), any(), any(), any(), any());
+        verify(outboxPublisher, never()).publishToReader(any(), any(), any(), any(), any());
     }
 
     @Test
@@ -314,7 +319,7 @@ class LoanRequestServiceTest {
 
         verify(loanService, never()).cadastrar(any(br.com.lumilivre.api.dto.loan.LoanRequest.class));
         verify(loanRequestRepository, never()).save(any());
-        verify(outboxPublisher, never()).publish(any(), any(), any(), any(), any());
+        verify(outboxPublisher, never()).publishToReader(any(), any(), any(), any(), any());
     }
 
     private static LoanRequest loanRequest(LoanRequestStatus status) {

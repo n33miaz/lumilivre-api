@@ -25,6 +25,7 @@ import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 
@@ -50,6 +51,9 @@ class BookInterestServiceTest {
     private static final UUID BOOK_ID = UUID.fromString("00000000-0000-4000-8000-000000000001");
     private static final UUID READER_ID = UUID.fromString("00000000-0000-4000-8000-0000000000aa");
     private static final UUID OTHER_READER_ID = UUID.fromString("00000000-0000-4000-8000-0000000000bb");
+
+    @Mock
+    private JdbcTemplate jdbc;
 
     @Mock
     private BookInterestRepository bookInterestRepository;
@@ -240,7 +244,7 @@ class BookInterestServiceTest {
     }
 
     private BookInterestService service() {
-        return new BookInterestService(bookInterestRepository, bookRepository, new BookMapper(enumLabels));
+        return new BookInterestService(bookInterestRepository, bookRepository, new BookMapper(enumLabels), jdbc);
     }
 
     private static Book book() {

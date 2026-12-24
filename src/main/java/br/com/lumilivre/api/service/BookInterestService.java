@@ -6,6 +6,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
@@ -52,6 +53,7 @@ public class BookInterestService {
     private final BookInterestRepository bookInterestRepository;
     private final BookRepository bookRepository;
     private final BookMapper bookMapper;
+    private final JdbcTemplate jdbc;
 
     /**
      * Marcar interesse, idempotente: a segunda chamada devolve o mesmo estado da
@@ -70,6 +72,7 @@ public class BookInterestService {
         Reader reader = leitorAutenticado();
         Book book = bookRepository.findById(bookId)
                 .orElseThrow(() -> ResourceNotFoundException.ofKey("book.not-found"));
+        ReaderRecordsService.refuseErased(jdbc, reader.getId());
 
         return bookInterestRepository.findByReader_IdAndBook_Id(reader.getId(), bookId)
                 .map(existente -> BookInterestStateResponse.marked(bookId, existente.getCreatedAt()))
