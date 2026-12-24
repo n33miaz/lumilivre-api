@@ -2,19 +2,26 @@ package br.com.lumilivre.api.service;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.within;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.time.OffsetDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -46,6 +53,8 @@ import br.com.lumilivre.api.repository.ReaderRepository;
 
 @ExtendWith(MockitoExtension.class)
 class LoanServiceTest {
+
+    private static final UUID COPY_ID = UUID.fromString("00000000-0000-0000-0000-000000000020");
 
     @Mock
     private ReaderRepository readerRepository;
@@ -131,6 +140,7 @@ class LoanServiceTest {
         when(loanRepository.countByReader_RegistrationNumberAndStatus("12345", LoanStatus.ACTIVE)).thenReturn(0L);
         when(loanRepository.countByReader_RegistrationNumberAndStatus("12345", LoanStatus.OVERDUE)).thenReturn(0L);
         when(bookCopyRepository.findByCopyCode("T001")).thenReturn(Optional.of(copy));
+        lenient().when(bookCopyRepository.borrowIfAvailable(copy.getId())).thenReturn(1);
         when(loanRepository.save(any(Loan.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         Loan saved = service.cadastrar(request());
@@ -138,9 +148,51 @@ class LoanServiceTest {
         assertThat(saved.getReader()).isSameAs(reader);
         assertThat(saved.getBookCopy()).isSameAs(copy);
         assertThat(saved.getStatus()).isEqualTo(LoanStatus.ACTIVE);
-        assertThat(copy.getStatus()).isEqualTo(BookCopyStatus.BORROWED);
-        verify(bookCopyRepository).save(copy);
+        verify(bookCopyRepository).borrowIfAvailable(copy.getId());
         verify(outboxPublisher).publish(eq(EventType.LOAN_CREATED), eq("leitor@lumilivre.test"), any(), any(), any());
+    }
+
+    @Test
+    void cadastrarRefusesCopyTakenByAnotherDeskAfterTheRead() {
+        when(readerRepository.findByRegistrationNumber("12345")).thenReturn(Optional.of(reader()));
+        when(bookCopyRepository.findByCopyCode("T001")).thenReturn(Optional.of(bookCopy(BookCopyStatus.AVAILABLE)));
+        lenient().when(bookCopyRepository.borrowIfAvailable(COPY_ID)).thenReturn(0);
+
+        assertThatThrownBy(() -> service.cadastrar(request()))
+                .isInstanceOf(BookAvailabilityViolationException.class);
+
+        verify(loanRepository, never()).save(any(Loan.class));
+        verify(outboxPublisher, never()).publish(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void cadastrarRefusesAvailableCopyThatStillHasAnOpenLoan() {
+        when(readerRepository.findByRegistrationNumber("12345")).thenReturn(Optional.of(reader()));
+        when(bookCopyRepository.findByCopyCode("T001")).thenReturn(Optional.of(bookCopy(BookCopyStatus.AVAILABLE)));
+        lenient().when(bookCopyRepository.borrowIfAvailable(COPY_ID)).thenReturn(1);
+        lenient().when(loanRepository.existsByBookCopy_CopyCodeAndStatusIn(
+                "T001", List.of(LoanStatus.ACTIVE, LoanStatus.OVERDUE))).thenReturn(true);
+
+        assertThatThrownBy(() -> service.cadastrar(request()))
+                .isInstanceOf(BookAvailabilityViolationException.class);
+
+        verify(loanRepository, never()).save(any(Loan.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {0, 8})
+    void cadastrarKeepsReaderBlockedUntilStaffReleaseTheHeaviestPenalty(long expiredDaysAgo) {
+        Reader reader = reader();
+        reader.setPenaltyCode(PenaltyCode.BAN);
+        reader.setPenaltyExpiresAt(expiredDaysAgo == 0 ? null : OffsetDateTime.now().minusDays(expiredDaysAgo));
+        when(readerRepository.findByRegistrationNumber("12345")).thenReturn(Optional.of(reader));
+
+        assertThatThrownBy(() -> service.cadastrar(request()))
+                .isInstanceOf(LoanPolicyViolationException.class)
+                .hasMessage("loan.policy-violation.reader-blocked");
+
+        assertThat(reader.getPenaltyCode()).isEqualTo(PenaltyCode.BAN);
+        verify(loanRepository, never()).save(any(Loan.class));
     }
 
     @Test
@@ -152,6 +204,7 @@ class LoanServiceTest {
         when(loanRepository.countByReader_RegistrationNumberAndStatus("12345", LoanStatus.ACTIVE)).thenReturn(0L);
         when(loanRepository.countByReader_RegistrationNumberAndStatus("12345", LoanStatus.OVERDUE)).thenReturn(0L);
         when(bookCopyRepository.findByCopyCode("T001")).thenReturn(Optional.of(bookCopy(BookCopyStatus.AVAILABLE)));
+        lenient().when(bookCopyRepository.borrowIfAvailable(COPY_ID)).thenReturn(1);
         when(loanRepository.save(any(Loan.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         service.cadastrar(request());
@@ -175,6 +228,40 @@ class LoanServiceTest {
 
         assertThat(updated.getBorrowedAt()).isEqualTo(OffsetDateTime.parse("2026-05-01T10:00:00-03:00"));
         assertThat(updated.getDueAt()).isEqualTo(OffsetDateTime.parse("2026-05-15T10:00:00-03:00"));
+    }
+
+    @Test
+    void atualizarReopensOverdueLoanWhenDueDateMovesToTheFuture() {
+        Loan loan = loan(LoanStatus.OVERDUE, OffsetDateTime.now().minusDays(3));
+        when(loanRepository.findById(loan.getId())).thenReturn(Optional.of(loan));
+        when(loanRepository.save(loan)).thenReturn(loan);
+
+        assertThat(service.atualizar(loan.getId(), request()).getStatus()).isEqualTo(LoanStatus.ACTIVE);
+    }
+
+    @Test
+    void atualizarMarksLoanOverdueWhenDueDateMovesToThePast() {
+        Loan loan = loan(LoanStatus.ACTIVE, OffsetDateTime.now().plusDays(3));
+        LoanRequest request = request();
+        request.setBorrowedAt(OffsetDateTime.now().minusDays(10));
+        request.setDueAt(OffsetDateTime.now().minusDays(1));
+        when(loanRepository.findById(loan.getId())).thenReturn(Optional.of(loan));
+        when(loanRepository.save(loan)).thenReturn(loan);
+
+        assertThat(service.atualizar(loan.getId(), request).getStatus()).isEqualTo(LoanStatus.OVERDUE);
+    }
+
+    @Test
+    void atualizarRejectsDueDateBeforeBorrowDate() {
+        Loan loan = loan(LoanStatus.ACTIVE, OffsetDateTime.now().plusDays(3));
+        LoanRequest request = request();
+        request.setDueAt(request.getBorrowedAt().minusDays(1));
+        lenient().when(loanRepository.findById(loan.getId())).thenReturn(Optional.of(loan));
+
+        assertThatThrownBy(() -> service.atualizar(loan.getId(), request))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("loan.return-date.before-borrow-date");
+        verify(loanRepository, never()).save(any(Loan.class));
     }
 
     @Test
@@ -234,6 +321,61 @@ class LoanServiceTest {
         verify(outboxPublisher).publish(eq(EventType.REQUEST_ACCEPTED), eq("next@lumilivre.test"), any(), any(), any());
     }
 
+    @ParameterizedTest
+    @ValueSource(longs = {1, 24})
+    void concluirEmprestimoUpToOneDayLateDoesNotBlockReader(long hoursLate) {
+        Loan loan = returned(OffsetDateTime.now().minusHours(hoursLate), reader());
+
+        assertThat(loan.getReader().getPenaltyCode()).isNull();
+        assertThat(loan.getReader().getPenaltyExpiresAt()).isNull();
+        verify(readerRepository, never()).save(any());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"2, WARNING, 7", "6, SUSPENSION, 15", "10, BLOCK, 30"})
+    void concluirEmprestimoSuspendsReaderForTheDocumentedPeriod(long daysLate, PenaltyCode code, long days) {
+        OffsetDateTime before = OffsetDateTime.now();
+        Loan loan = returned(before.minusDays(daysLate), reader());
+
+        assertThat(loan.getPenaltyCode()).isEqualTo(code);
+        assertThat(loan.getReader().getPenaltyCode()).isEqualTo(code);
+        assertThat(loan.getReader().getPenaltyExpiresAt())
+                .isCloseTo(before.plusDays(days), within(1, ChronoUnit.MINUTES));
+    }
+
+    @Test
+    void concluirEmprestimoOverNinetyDaysLateBlocksReaderWithoutEndDate() {
+        Loan loan = returned(OffsetDateTime.now().minusDays(100), reader());
+
+        assertThat(loan.getReader().getPenaltyCode()).isEqualTo(PenaltyCode.BAN);
+        assertThat(loan.getReader().getPenaltyExpiresAt()).isNull();
+    }
+
+    @Test
+    void concluirEmprestimoAppliesNewPenaltyOverAnExpiredHeavierOne() {
+        Reader reader = reader();
+        reader.setPenaltyCode(PenaltyCode.BLOCK);
+        reader.setPenaltyExpiresAt(OffsetDateTime.now().minusDays(1));
+
+        returned(OffsetDateTime.now().minusDays(3), reader);
+
+        assertThat(reader.getPenaltyCode()).isEqualTo(PenaltyCode.WARNING);
+        assertThat(reader.getPenaltyExpiresAt()).isAfter(OffsetDateTime.now());
+    }
+
+    @Test
+    void concluirEmprestimoKeepsAnActiveHeavierPenalty() {
+        Reader reader = reader();
+        OffsetDateTime expiresAt = OffsetDateTime.now().plusDays(20);
+        reader.setPenaltyCode(PenaltyCode.BLOCK);
+        reader.setPenaltyExpiresAt(expiresAt);
+
+        returned(OffsetDateTime.now().minusDays(3), reader);
+
+        assertThat(reader.getPenaltyCode()).isEqualTo(PenaltyCode.BLOCK);
+        assertThat(reader.getPenaltyExpiresAt()).isEqualTo(expiresAt);
+    }
+
     @Test
     void excluirActiveLoanReleasesCopyBeforeDeletingLoan() {
         UUID id = UUID.randomUUID();
@@ -251,7 +393,7 @@ class LoanServiceTest {
     @Test
     void renovarExtendsDueDateIncrementsCounterAndPublishesEmail() {
         UUID id = UUID.randomUUID();
-        OffsetDateTime originalDueAt = OffsetDateTime.parse("2026-05-10T10:00:00-03:00");
+        OffsetDateTime originalDueAt = OffsetDateTime.now().plusDays(3);
         Loan loan = loan(LoanStatus.ACTIVE, originalDueAt);
         loan.setRenewalCount(1);
         when(loanRepository.findById(id)).thenReturn(Optional.of(loan));
@@ -265,6 +407,32 @@ class LoanServiceTest {
         assertThat(renewed.getRenewalCount()).isEqualTo(2);
         assertThat(renewed.getStatus()).isEqualTo(LoanStatus.ACTIVE);
         verify(outboxPublisher).publish(eq(EventType.REQUEST_ACCEPTED), eq("leitor@lumilivre.test"), any(), any(), any());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = LoanStatus.class, names = {"ACTIVE", "OVERDUE"})
+    void renovarRejectsOverdueLoan(LoanStatus status) {
+        OffsetDateTime dueAt = OffsetDateTime.now().minusHours(1);
+        Loan loan = loan(status, dueAt);
+        when(loanRepository.findById(loan.getId())).thenReturn(Optional.of(loan));
+
+        assertThatThrownBy(() -> service.renovar(loan.getId()))
+                .isInstanceOf(LoanPolicyViolationException.class)
+                .hasMessage("loan.policy-violation.overdue-loans-pending");
+
+        assertThat(loan.getDueAt()).isEqualTo(dueAt);
+        verify(loanRepository, never()).save(any(Loan.class));
+    }
+
+    @Test
+    void renovarRejectsReaderBlockedUntilRelease() {
+        Loan loan = loan(LoanStatus.ACTIVE, OffsetDateTime.now().plusDays(3));
+        loan.getReader().setPenaltyCode(PenaltyCode.BAN);
+        when(loanRepository.findById(loan.getId())).thenReturn(Optional.of(loan));
+
+        assertThatThrownBy(() -> service.renovar(loan.getId()))
+                .isInstanceOf(LoanPolicyViolationException.class)
+                .hasMessage("loan.policy-violation.reader-blocked");
     }
 
     @Test
@@ -334,6 +502,14 @@ class LoanServiceTest {
         assertThat(summary.completed()).isEqualTo(112L);
     }
 
+    private Loan returned(OffsetDateTime dueAt, Reader reader) {
+        Loan loan = loan(LoanStatus.ACTIVE, dueAt);
+        loan.setReader(reader);
+        when(loanRepository.findById(loan.getId())).thenReturn(Optional.of(loan));
+        when(loanRepository.save(loan)).thenReturn(loan);
+        return service.concluirEmprestimo(loan.getId());
+    }
+
     private static LoanRequest request() {
         OffsetDateTime now = OffsetDateTime.now();
         return LoanRequest.builder()
@@ -369,6 +545,7 @@ class LoanServiceTest {
         book.setTitle("Livro Teste");
 
         BookCopy copy = new BookCopy();
+        copy.setId(COPY_ID);
         copy.setCopyCode("T001");
         copy.setStatus(status);
         copy.setBook(book);

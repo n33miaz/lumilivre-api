@@ -6,6 +6,8 @@ import java.util.Optional;
 import java.util.UUID;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -13,11 +15,37 @@ import org.springframework.stereotype.Repository;
 import br.com.lumilivre.api.dto.book.BookCopyCounts;
 import br.com.lumilivre.api.enums.BookCopyStatus;
 import br.com.lumilivre.api.model.BookCopy;
+import jakarta.persistence.LockModeType;
 
 @Repository
 public interface BookCopyRepository extends JpaRepository<BookCopy, UUID> {
 
     Optional<BookCopy> findByCopyCode(String copyCode);
+
+    /** Mesma busca, segurando a linha ate o fim da transacao: editar e emprestar nao se cruzam. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT e FROM BookCopy e WHERE e.copyCode = :copyCode")
+    Optional<BookCopy> findByCopyCodeForUpdate(@Param("copyCode") String copyCode);
+
+    /** Serializa os pedidos de um mesmo livro; a ordem fixa evita deadlock entre eles. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT e FROM BookCopy e WHERE e.book.id = :bookId ORDER BY e.id")
+    List<BookCopy> findAllByBookIdForUpdate(@Param("bookId") UUID bookId);
+
+    /**
+     * Toma o exemplar numa unica instrucao: de dois balcoes ao mesmo tempo, so um
+     * recebe 1. A entidade ja carregada na sessao nao e atualizada.
+     *
+     * @return 1 quando o exemplar estava disponivel, 0 quando nao estava
+     */
+    @Modifying(flushAutomatically = true)
+    @Query("""
+            UPDATE BookCopy e
+               SET e.status = br.com.lumilivre.api.enums.BookCopyStatus.BORROWED
+             WHERE e.id = :id
+               AND e.status = br.com.lumilivre.api.enums.BookCopyStatus.AVAILABLE
+            """)
+    int borrowIfAvailable(@Param("id") UUID id);
 
     boolean existsByCopyCode(String copyCode);
 

@@ -3,6 +3,7 @@ package br.com.lumilivre.api.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -149,7 +150,7 @@ class BookCopyServiceTest {
                 .status(BookCopyStatus.AVAILABLE)
                 .shelfLocation("A-01")
                 .build();
-        when(bookCopyRepository.findByCopyCode("T001")).thenReturn(Optional.of(copy));
+        when(bookCopyRepository.findByCopyCodeForUpdate("T001")).thenReturn(Optional.of(copy));
         when(bookRepository.findById(newBookId)).thenReturn(Optional.of(newBook));
 
         service().atualizar("T001", request(newBookId, "ignored", "maintenance", "B-02"));
@@ -162,8 +163,53 @@ class BookCopyServiceTest {
     }
 
     @Test
+    void updateRefusesToMakeCopyAvailableWhileLoanIsOpen() {
+        UUID bookId = UUID.randomUUID();
+        Book book = Book.builder().id(bookId).build();
+        BookCopy copy = BookCopy.builder().copyCode("T001").book(book).status(BookCopyStatus.BORROWED).build();
+        when(bookCopyRepository.findByCopyCodeForUpdate("T001")).thenReturn(Optional.of(copy));
+        when(bookRepository.findById(bookId)).thenReturn(Optional.of(book));
+        lenient().when(loanRepository.existsByBookCopy_CopyCodeAndStatusIn(
+                "T001", List.of(LoanStatus.ACTIVE, LoanStatus.OVERDUE))).thenReturn(true);
+
+        assertThatExceptionOfType(BusinessRuleException.class)
+                .isThrownBy(() -> service().atualizar("T001", request(bookId, "T001", "AVAILABLE", "B-02")))
+                .satisfies(error -> assertThat(error.getMessageKey())
+                        .isEqualTo("book.copy.cannot-release-active-loan"));
+        assertThat(copy.getStatus()).isEqualTo(BookCopyStatus.BORROWED);
+        verify(bookCopyRepository, never()).save(any());
+    }
+
+    @Test
+    void updateKeepsShelfEditableWhileLoanIsOpen() {
+        UUID bookId = UUID.randomUUID();
+        Book book = Book.builder().id(bookId).build();
+        BookCopy copy = BookCopy.builder().copyCode("T001").book(book).status(BookCopyStatus.BORROWED).build();
+        when(bookCopyRepository.findByCopyCodeForUpdate("T001")).thenReturn(Optional.of(copy));
+        when(bookRepository.findById(bookId)).thenReturn(Optional.of(book));
+
+        service().atualizar("T001", request(bookId, "T001", "BORROWED", "B-02"));
+
+        verify(bookCopyRepository).save(copy);
+        assertThat(copy.getShelfLocation()).isEqualTo("B-02");
+    }
+
+    @Test
+    void updateMakesCopyAvailableWhenNoLoanIsOpen() {
+        UUID bookId = UUID.randomUUID();
+        Book book = Book.builder().id(bookId).build();
+        BookCopy copy = BookCopy.builder().copyCode("T001").book(book).status(BookCopyStatus.MAINTENANCE).build();
+        when(bookCopyRepository.findByCopyCodeForUpdate("T001")).thenReturn(Optional.of(copy));
+        when(bookRepository.findById(bookId)).thenReturn(Optional.of(book));
+
+        service().atualizar("T001", request(bookId, "T001", "AVAILABLE", "B-02"));
+
+        assertThat(copy.getStatus()).isEqualTo(BookCopyStatus.AVAILABLE);
+    }
+
+    @Test
     void updateRejectsMissingCopy() {
-        when(bookCopyRepository.findByCopyCode("missing")).thenReturn(Optional.empty());
+        when(bookCopyRepository.findByCopyCodeForUpdate("missing")).thenReturn(Optional.empty());
 
         assertThatExceptionOfType(ResourceNotFoundException.class)
                 .isThrownBy(() -> service().atualizar("missing",
