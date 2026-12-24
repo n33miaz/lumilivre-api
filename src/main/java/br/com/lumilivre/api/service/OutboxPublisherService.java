@@ -97,7 +97,7 @@ public class OutboxPublisherService {
         Optional<OutboxEvent> next = outboxRepository.lockNextDue(now);
         next.ifPresent(event -> {
             if (isStale(event, now)) {
-                event.setStatus(EventStatus.FAILED);
+                event.setStatus(EventStatus.DEAD_LETTER);
                 log.warn("Outbox event no longer valid, not sent: id={}, type={}", event.getId(), event.getEventType());
             } else {
                 deliver(event);

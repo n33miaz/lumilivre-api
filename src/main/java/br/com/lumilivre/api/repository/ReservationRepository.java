@@ -6,6 +6,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -27,6 +28,23 @@ public interface ReservationRepository extends JpaRepository<Reservation, UUID> 
     int maxQueuePosition(@Param("bookId") UUID bookId);
 
     List<Reservation> findByStatusAndExpiresAtBefore(ReservationStatus status, OffsetDateTime now);
+
+    /**
+     * Expira so se a reserva ainda espera a retirada: a cancelada ou retirada
+     * depois da leitura do job fica como esta. A entidade ja carregada na sessao
+     * nao e atualizada.
+     *
+     * @return 1 quando esta chamada expirou a reserva, 0 quando nao
+     */
+    @Modifying(flushAutomatically = true)
+    @Query("""
+            UPDATE Reservation r
+               SET r.status = br.com.lumilivre.api.enums.ReservationStatus.EXPIRED
+             WHERE r.id = :id
+               AND r.status = br.com.lumilivre.api.enums.ReservationStatus.READY
+               AND r.expiresAt < :now
+            """)
+    int expireIfReady(@Param("id") UUID id, @Param("now") OffsetDateTime now);
 
     long countByStatus(ReservationStatus status);
 }

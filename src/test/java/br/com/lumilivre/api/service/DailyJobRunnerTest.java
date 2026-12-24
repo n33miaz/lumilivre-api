@@ -1,6 +1,7 @@
 package br.com.lumilivre.api.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -63,7 +64,7 @@ class DailyJobRunnerTest {
         runAt("2026-05-11T02:59:00Z");
 
         InOrder order = inOrder(overdueMarker, reservations, reminders);
-        order.verify(overdueMarker).marcarAtrasados();
+        order.verify(overdueMarker).marcarAtrasados(LocalDate.of(2026, 5, 10));
         order.verify(reservations).expirarReservasVencidas();
         order.verify(reminders).enviarLembretes(LocalDate.of(2026, 5, 10));
         order.verifyNoMoreInteractions();
@@ -79,7 +80,8 @@ class DailyJobRunnerTest {
         runAt("2026-05-11T02:59:59Z");
         runAt("2026-05-11T03:00:00Z");
 
-        verify(overdueMarker, times(2)).marcarAtrasados();
+        verify(overdueMarker).marcarAtrasados(LocalDate.of(2026, 5, 10));
+        verify(overdueMarker).marcarAtrasados(LocalDate.of(2026, 5, 11));
         verify(reservations, times(2)).expirarReservasVencidas();
         verify(reminders).enviarLembretes(LocalDate.of(2026, 5, 10));
         verify(reminders).enviarLembretes(LocalDate.of(2026, 5, 11));
@@ -88,13 +90,13 @@ class DailyJobRunnerTest {
     @Test
     void aFailedJobIsTriedAgainInTheNextHourAndDoesNotStopTheOthers() {
         doThrow(new IllegalStateException("banco indisponivel")).doNothing()
-                .when(overdueMarker).marcarAtrasados();
+                .when(overdueMarker).marcarAtrasados(LocalDate.of(2026, 5, 10));
 
         runAt("2026-05-10T21:00:00Z");
         runAt("2026-05-10T22:00:00Z");
         runAt("2026-05-10T23:00:00Z");
 
-        verify(overdueMarker, times(2)).marcarAtrasados();
+        verify(overdueMarker, times(2)).marcarAtrasados(LocalDate.of(2026, 5, 10));
         verify(reservations).expirarReservasVencidas();
         verify(reminders).enviarLembretes(LocalDate.of(2026, 5, 10));
     }
@@ -111,7 +113,7 @@ class DailyJobRunnerTest {
 
     @Test
     void theJobsRunWhenTheApplicationStarts() {
-        context().run(context -> verify(overdueMarker, timeout(5_000)).marcarAtrasados());
+        context().run(context -> verify(overdueMarker, timeout(5_000)).marcarAtrasados(LocalDate.of(2026, 5, 10)));
     }
 
     @Test
@@ -119,7 +121,7 @@ class DailyJobRunnerTest {
         context().withPropertyValues("app.scheduling.enabled=false", "app.jobs.interval=20ms")
                 .run(context -> {
                     Thread.sleep(300);
-                    verify(overdueMarker, never()).marcarAtrasados();
+                    verify(overdueMarker, never()).marcarAtrasados(any());
                 });
     }
 

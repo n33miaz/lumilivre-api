@@ -41,7 +41,10 @@ public class OutboxEvent {
     public enum EventStatus {
         PENDING,
         SENT,
-        FAILED
+        /** Esgotou as tentativas de entrega. */
+        FAILED,
+        /** Descartado de proposito: o conteudo venceu antes do envio. */
+        DEAD_LETTER
     }
 
     @Id
@@ -72,7 +75,7 @@ public class OutboxEvent {
 
     @Builder.Default
     @Enumerated(EnumType.STRING)
-    @Column(nullable = false, length = 10)
+    @Column(nullable = false, length = 20)
     private EventStatus status = EventStatus.PENDING;
 
     @Builder.Default

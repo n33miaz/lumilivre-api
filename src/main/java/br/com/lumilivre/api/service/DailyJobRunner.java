@@ -37,7 +37,7 @@ public class DailyJobRunner {
 
     @Scheduled(fixedDelayString = "${app.jobs.interval:1h}")
     public void runDueJobs() {
-        runOncePerDay("overdue-marker", today -> overdueMarkerJob.marcarAtrasados());
+        runOncePerDay("overdue-marker", overdueMarkerJob::marcarAtrasados);
         runOncePerDay("reservation-expiry", today -> reservationService.expirarReservasVencidas());
         runOncePerDay("due-date-reminder", dueDateNotificationJob::enviarLembretes);
     }

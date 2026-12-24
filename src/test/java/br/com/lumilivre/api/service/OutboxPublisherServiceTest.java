@@ -178,7 +178,7 @@ class OutboxPublisherServiceTest {
         service.processPendingEvents();
 
         verifyNoInteractions(emailService);
-        assertThat(event.getStatus()).isEqualTo(EventStatus.FAILED);
+        assertThat(event.getStatus()).isEqualTo(EventStatus.DEAD_LETTER);
     }
 
     @Test
@@ -193,7 +193,7 @@ class OutboxPublisherServiceTest {
         service.processPendingEvents();
 
         verifyNoInteractions(emailService);
-        assertThat(event.getStatus()).isEqualTo(EventStatus.FAILED);
+        assertThat(event.getStatus()).isEqualTo(EventStatus.DEAD_LETTER);
     }
 
     @Test

@@ -7,6 +7,7 @@ import java.util.UUID;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -36,6 +37,22 @@ public interface LoanRepository extends JpaRepository<Loan, UUID> {
     long countByDueAtBetween(OffsetDateTime inicio, OffsetDateTime fim);
 
     List<Loan> findByStatusAndDueAtBefore(LoanStatus status, OffsetDateTime now);
+
+    /**
+     * Marca numa unica instrucao: um emprestimo devolvido ao mesmo tempo ja nao
+     * esta ACTIVE e fica como a equipe deixou. O gatilho da tabela cuida do
+     * {@code updated_at}.
+     *
+     * @return quantos emprestimos passaram a OVERDUE
+     */
+    @Modifying(flushAutomatically = true)
+    @Query("""
+            UPDATE Loan e
+               SET e.status = br.com.lumilivre.api.enums.LoanStatus.OVERDUE
+             WHERE e.status = br.com.lumilivre.api.enums.LoanStatus.ACTIVE
+               AND e.dueAt < :limit
+            """)
+    int markOverdueDueBefore(@Param("limit") OffsetDateTime limit);
 
     List<Loan> findByStatusAndDueAtGreaterThanEqual(LoanStatus status, OffsetDateTime now);
 

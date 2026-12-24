@@ -1,15 +1,14 @@
 package br.com.lumilivre.api.service;
 
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
-import java.util.List;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import br.com.lumilivre.api.enums.LoanStatus;
-import br.com.lumilivre.api.model.Loan;
+import br.com.lumilivre.api.domain.policy.PenaltyPolicy;
 import br.com.lumilivre.api.repository.LoanRepository;
 import lombok.RequiredArgsConstructor;
 
@@ -21,22 +20,18 @@ public class OverdueMarkerJob {
 
     private final LoanRepository loanRepository;
 
+    /** O que vence hoje, no fuso da biblioteca, so atrasa quando o dia acaba. */
     @Transactional
-    public void marcarAtrasados() {
-        OffsetDateTime now = OffsetDateTime.now();
+    public void marcarAtrasados(LocalDate today) {
+        OffsetDateTime startOfToday = today.atStartOfDay(PenaltyPolicy.LIBRARY_ZONE).toOffsetDateTime();
 
-        List<Loan> overdue = loanRepository.findByStatusAndDueAtBefore(LoanStatus.ACTIVE, now);
+        int marked = loanRepository.markOverdueDueBefore(startOfToday);
 
-        if (overdue.isEmpty()) {
+        if (marked == 0) {
             log.info("OverdueMarkerJob: no loans to mark as overdue.");
             return;
         }
 
-        for (Loan loan : overdue) {
-            loan.setStatus(LoanStatus.OVERDUE);
-        }
-
-        loanRepository.saveAll(overdue);
-        log.info("OverdueMarkerJob: {} loan(s) marked as OVERDUE.", overdue.size());
+        log.info("OverdueMarkerJob: {} loan(s) marked as OVERDUE.", marked);
     }
 }

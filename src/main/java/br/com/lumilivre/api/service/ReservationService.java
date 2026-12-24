@@ -114,18 +114,19 @@ public class ReservationService {
 
     @Transactional
     public void expirarReservasVencidas() {
-        List<Reservation> expired = reservationRepository
-                .findByStatusAndExpiresAtBefore(ReservationStatus.READY, OffsetDateTime.now());
+        OffsetDateTime now = OffsetDateTime.now();
+        int expired = 0;
 
-        if (expired.isEmpty()) return;
-
-        for (Reservation r : expired) {
-            r.setStatus(ReservationStatus.EXPIRED);
-            reservationRepository.save(r);
-            notificarProximoDaFila(r.getBook().getId());
+        for (Reservation r : reservationRepository.findByStatusAndExpiresAtBefore(ReservationStatus.READY, now)) {
+            if (reservationRepository.expireIfReady(r.getId(), now) == 1) {
+                notificarProximoDaFila(r.getBook().getId());
+                expired++;
+            }
         }
 
-        log.info("ReservationService: {} reservation(s) expired.", expired.size());
+        if (expired > 0) {
+            log.info("ReservationService: {} reservation(s) expired.", expired);
+        }
     }
 
     private Locale localeFor(Reader reader) {
