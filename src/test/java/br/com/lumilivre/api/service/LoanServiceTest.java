@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
@@ -152,7 +153,7 @@ class LoanServiceTest {
         assertThat(saved.getBookCopy()).isSameAs(copy);
         assertThat(saved.getStatus()).isEqualTo(LoanStatus.ACTIVE);
         verify(bookCopyRepository).borrowIfAvailable(copy.getId());
-        verify(outboxPublisher).publish(eq(EventType.LOAN_CREATED), eq("leitor@lumilivre.test"), any(), any(), any());
+        verify(outboxPublisher).publishToReader(eq(EventType.LOAN_CREATED), argThat(to -> "leitor@lumilivre.test".equals(to.getEmail())), any(), any(), any());
     }
 
     @Test
@@ -165,7 +166,7 @@ class LoanServiceTest {
                 .isInstanceOf(BookAvailabilityViolationException.class);
 
         verify(loanRepository, never()).save(any(Loan.class));
-        verify(outboxPublisher, never()).publish(any(), any(), any(), any(), any());
+        verify(outboxPublisher, never()).publishToReader(any(), any(), any(), any(), any());
     }
 
     @Test
@@ -305,7 +306,7 @@ class LoanServiceTest {
         assertThat(completed.getBookCopy().getStatus()).isEqualTo(BookCopyStatus.AVAILABLE);
         verify(bookCopyRepository).save(completed.getBookCopy());
         verify(reservationService).chamarProximoDaFila(completed.getBookCopy().getBook().getId());
-        verify(outboxPublisher).publish(eq(EventType.LOAN_RETURNED), eq("leitor@lumilivre.test"), any(), any(), any());
+        verify(outboxPublisher).publishToReader(eq(EventType.LOAN_RETURNED), argThat(to -> "leitor@lumilivre.test".equals(to.getEmail())), any(), any(), any());
     }
 
     @Test
@@ -408,7 +409,7 @@ class LoanServiceTest {
         assertThat(renewed.getDueAt()).isEqualTo(originalDueAt.plusDays(14));
         assertThat(renewed.getRenewalCount()).isEqualTo(2);
         assertThat(renewed.getStatus()).isEqualTo(LoanStatus.ACTIVE);
-        verify(outboxPublisher).publish(eq(EventType.REQUEST_ACCEPTED), eq("leitor@lumilivre.test"), any(), any(), any());
+        verify(outboxPublisher).publishToReader(eq(EventType.REQUEST_ACCEPTED), argThat(to -> "leitor@lumilivre.test".equals(to.getEmail())), any(), any(), any());
     }
 
     @ParameterizedTest

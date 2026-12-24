@@ -3,6 +3,7 @@ package br.com.lumilivre.api.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
@@ -107,9 +108,9 @@ class ReservationServiceTest {
         assertThat(reservation.getBook().getId()).isEqualTo(BOOK_ID);
         assertThat(reservation.getStatus()).isEqualTo(ReservationStatus.WAITING);
         assertThat(reservation.getQueuePosition()).isEqualTo(3);
-        verify(outboxPublisher).publish(
+        verify(outboxPublisher).publishToReader(
                 eq(EventType.REQUEST_ACCEPTED),
-                eq("leitor@lumilivre.test"),
+                argThat(to -> "leitor@lumilivre.test".equals(to.getEmail())),
                 eq("Reserva registrada"),
                 org.mockito.ArgumentMatchers.contains("3"),
                 any());
@@ -128,7 +129,7 @@ class ReservationServiceTest {
                 .hasMessage("reservation.policy.already-active");
 
         verify(reservationRepository, never()).save(any());
-        verify(outboxPublisher, never()).publish(any(), any(), any(), any(), any());
+        verify(outboxPublisher, never()).publishToReader(any(), any(), any(), any(), any());
     }
 
     @Test
@@ -168,9 +169,9 @@ class ReservationServiceTest {
         assertThat(reservation.getNotifiedAt()).isNotNull();
         assertThat(reservation.getExpiresAt()).isAfter(reservation.getNotifiedAt());
         verify(reservationRepository).save(reservation);
-        verify(outboxPublisher).publish(
+        verify(outboxPublisher).publishToReader(
                 eq(EventType.REQUEST_ACCEPTED),
-                eq("leitor@lumilivre.test"),
+                argThat(to -> "leitor@lumilivre.test".equals(to.getEmail())),
                 org.mockito.ArgumentMatchers.contains("dispon"),
                 org.mockito.ArgumentMatchers.contains("Livro Teste"),
                 any());

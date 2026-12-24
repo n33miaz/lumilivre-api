@@ -7,6 +7,8 @@ import static br.com.lumilivre.api.utils.TextUtils.stateCode;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
+import java.util.Optional;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -16,6 +18,7 @@ import org.springframework.cache.annotation.Cacheable;
 import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -188,31 +191,47 @@ public class ReaderService {
         RelatedEntities relatedEntities = buscarEntidadesRelacionadas(request);
 
         mapearDtoParaEntidade(reader, request, relatedEntities);
-        preencherEnderecoPorCep(reader, request.getPostalCode());
+        consultarCep(request.getPostalCode()).ifPresent(address -> applyAddress(reader, address));
 
         return reader.getEmail() == null ? readerRepository.save(reader) : salvarComContaNova(reader);
     }
 
+    /**
+     * Sem {@code @Transactional}, como a troca da foto: as conferências e a consulta
+     * do CEP podem demorar e vêm antes da trava. A alteração parte do leitor lido de
+     * novo, já travado.
+     */
     @Auditable(action = "READER_UPDATED", targetParam = "#matricula")
-    @Transactional
     public Reader atualizar(String matricula, ReaderRequest request) {
-        Reader reader = readerRepository.findByRegistrationNumber(matricula)
+        Reader lido = readerRepository.findByRegistrationNumber(matricula)
                 .orElseThrow(() -> ResourceNotFoundException.ofKey("reader.not-found"));
 
         String cpf = blankToNull(request.getCpf());
-        if (cpf != null && !cpf.equals(reader.getCpf()) && readerRepository.existsByCpf(cpf)) {
+        if (cpf != null && !cpf.equals(lido.getCpf()) && readerRepository.existsByCpf(cpf)) {
             throw BusinessRuleException.ofKey("reader.cpf.already-in-use-by-other");
         }
 
-        // Antes de alterar o leitor: a consulta gravaria o e-mail repetido e pararia no índice único.
-        validarEmailLivre(reader, blankToNull(request.getEmail()));
-        boolean semEmailAntes = blankToNull(reader.getEmail()) == null;
-
+        validarEmailLivre(lido, blankToNull(request.getEmail()));
         RelatedEntities relatedEntities = buscarEntidadesRelacionadas(request);
+        Optional<PostalAddress> address = consultarCep(request.getPostalCode());
+
+        return transaction.execute(status -> gravarEdicao(matricula, request, relatedEntities, address, lido));
+    }
+
+    /** Completar de novo um cadastro já apagado é permitido; gravar o que foi lido antes de ele ser apagado, não. */
+    private Reader gravarEdicao(String matricula, ReaderRequest request, RelatedEntities relatedEntities,
+            Optional<PostalAddress> address, Reader lido) {
+        Reader reader = readerRepository.findByRegistrationNumberForUpdate(matricula)
+                .orElseThrow(() -> ResourceNotFoundException.ofKey("reader.not-found"));
+        if (ReaderRecordsService.wasErased(reader.getFullName())
+                && !ReaderRecordsService.wasErased(lido.getFullName())) {
+            throw ReaderRecordsService.alreadyErased();
+        }
+        boolean semEmailAntes = blankToNull(reader.getEmail()) == null;
 
         manterPrimeiroAcessoAoCorrigirMatricula(reader, blankToNull(request.getRegistrationNumber()));
         mapearDtoParaEntidade(reader, request, relatedEntities);
-        preencherEnderecoPorCep(reader, request.getPostalCode());
+        address.ifPresent(found -> applyAddress(reader, found));
 
         // NÃO resetar a senha ao editar o CPF (era um vetor de senha previsível).
 
@@ -223,10 +242,18 @@ public class ReaderService {
         // A conta não existe sem e-mail: esvaziar o do cadastro mantém o endereço de acesso.
         if (reader.getAppUser() != null && reader.getEmail() != null
                 && !reader.getEmail().equals(reader.getAppUser().getEmail())) {
+            recusarContaAlterada(lido.getAppUser(), reader.getAppUser());
             reader.getAppUser().setEmail(reader.getEmail());
         }
 
         return readerRepository.save(reader);
+    }
+
+    /** O endereço de acesso só muda na conta que a edição leu: uma senha redefinida no meio recusa a troca. */
+    private static void recusarContaAlterada(AppUser lida, AppUser atual) {
+        if (lida != null && !Objects.equals(lida.getRowVersion(), atual.getRowVersion())) {
+            throw new ObjectOptimisticLockingFailureException(AppUser.class, atual.getId());
+        }
     }
 
     /** O endereço que já é do próprio leitor, no cadastro ou na conta, continua disponível para ele. */
@@ -416,18 +443,19 @@ public class ReaderService {
         }
     }
 
-    private void preencherEnderecoPorCep(Reader reader, String cep) {
+    private Optional<PostalAddress> consultarCep(String cep) {
         if (cep == null || cep.isBlank()) {
-            return;
+            return Optional.empty();
         }
         String cepLimpo = cep.replace("-", "").trim();
         if (cepLimpo.length() != 8) {
-            return;
+            return Optional.empty();
         }
         try {
-            postalCodeRouter.lookup(cepLimpo, "BR").ifPresent(address -> applyAddress(reader, address));
+            return postalCodeRouter.lookup(cepLimpo, "BR");
         } catch (Exception e) {
             // falha silenciosa: o cadastro continua sem autofill
+            return Optional.empty();
         }
     }
 

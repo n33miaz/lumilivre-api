@@ -73,7 +73,7 @@ public class ReservationService {
         Reservation saved = reservationRepository.save(reservation);
 
         Locale locale = localeFor(reader);
-        outboxPublisher.publish(EventType.REQUEST_ACCEPTED, reader.getEmail(),
+        outboxPublisher.publishToReader(EventType.REQUEST_ACCEPTED, reader,
                 messages.resolve("email.reservation-registered.subject", locale),
                 messages.resolve("email.reservation-registered.body", locale,
                         book.getTitle(), nextPosition),
@@ -116,8 +116,8 @@ public class ReservationService {
                     reservationRepository.save(next);
 
                     Locale locale = localeFor(next.getReader());
-                    outboxPublisher.publish(EventType.REQUEST_ACCEPTED,
-                            next.getReader().getEmail(),
+                    outboxPublisher.publishToReader(EventType.REQUEST_ACCEPTED,
+                            next.getReader(),
                             messages.resolve("email.reservation-ready.subject", locale),
                             messages.resolve("email.reservation-ready.body", locale,
                                     next.getBook().getTitle(),

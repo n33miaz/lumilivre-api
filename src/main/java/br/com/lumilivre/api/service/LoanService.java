@@ -253,7 +253,7 @@ public class LoanService {
         Loan saved = loanRepository.save(loan);
 
         Locale recipientLocale = localeFor(reader);
-        outboxPublisher.publish(EventType.REQUEST_ACCEPTED, reader.getEmail(),
+        outboxPublisher.publishToReader(EventType.REQUEST_ACCEPTED, reader,
                 messages.resolve("email.loan-renewed.subject", recipientLocale),
                 messages.resolve("email.loan-renewed.body", recipientLocale,
                         loan.getBookCopy().getBook().getTitle(),
@@ -437,7 +437,7 @@ public class LoanService {
                 bookCopy.getBook().getTitle(),
                 request.getBorrowedAt(),
                 request.getDueAt());
-        outboxPublisher.publish(EventType.LOAN_CREATED, reader.getEmail(), subject, body, locale);
+        outboxPublisher.publishToReader(EventType.LOAN_CREATED, reader, subject, body, locale);
     }
 
     private void enviarEmailConclusao(Reader reader, BookCopy bookCopy, Loan loan) {
@@ -450,7 +450,7 @@ public class LoanService {
                 reader.getFullName(),
                 bookCopy.getBook().getTitle(),
                 penaltyStatus);
-        outboxPublisher.publish(EventType.LOAN_RETURNED, reader.getEmail(), subject, body, locale);
+        outboxPublisher.publishToReader(EventType.LOAN_RETURNED, reader, subject, body, locale);
     }
 
     private Locale localeFor(Reader reader) {

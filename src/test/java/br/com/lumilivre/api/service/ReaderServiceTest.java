@@ -286,6 +286,7 @@ class ReaderServiceTest {
                 .postalCode("bad")
                 .build();
         when(readerRepository.findByRegistrationNumber("2025001")).thenReturn(Optional.of(existing));
+        when(readerRepository.findByRegistrationNumberForUpdate("2025001")).thenReturn(Optional.of(existing));
         when(readerRepository.existsByCpf("22222222222")).thenReturn(false);
         stubRelatedEntities();
         when(readerRepository.save(any(Reader.class))).thenAnswer(invocation -> invocation.getArgument(0));

@@ -25,6 +25,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionOperations;
 
 import br.com.lumilivre.api.model.OutboxEvent;
@@ -47,13 +48,16 @@ class OutboxPublisherServiceTest {
     @Mock
     private EmailService emailService;
 
+    @Mock
+    private JdbcTemplate jdbc;
+
     private final MutableClock clock = new MutableClock(Instant.parse("2026-05-10T21:00:00Z"));
 
     private OutboxPublisherService service;
 
     @BeforeEach
     void setUp() {
-        service = new OutboxPublisherService(outboxRepository, emailService,
+        service = new OutboxPublisherService(outboxRepository, emailService, jdbc,
                 TransactionOperations.withoutTransaction(), clock, BATCH_SIZE, RETRY_DELAYS);
     }
 

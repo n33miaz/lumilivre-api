@@ -8,6 +8,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -23,14 +24,19 @@ import java.nio.file.Path;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -40,9 +46,14 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -54,6 +65,9 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
+import br.com.lumilivre.api.config.MessageResolver;
+import br.com.lumilivre.api.dto.reader.ReaderRequest;
+import br.com.lumilivre.api.dto.user.UserRequest;
 import br.com.lumilivre.api.enums.AgeRating;
 import br.com.lumilivre.api.enums.LoanRequestStatus;
 import br.com.lumilivre.api.enums.LoanStatus;
@@ -80,8 +94,12 @@ import br.com.lumilivre.api.repository.LoanRequestRepository;
 import br.com.lumilivre.api.repository.PasswordResetTokenRepository;
 import br.com.lumilivre.api.repository.ReaderRepository;
 import br.com.lumilivre.api.repository.ReservationRepository;
+import br.com.lumilivre.api.security.CustomUserDetails;
+import br.com.lumilivre.api.service.AppUserService;
 import br.com.lumilivre.api.service.AuthService;
+import br.com.lumilivre.api.service.BookInterestService;
 import br.com.lumilivre.api.service.DailyJobRunner;
+import br.com.lumilivre.api.service.DueDateNotificationJob;
 import br.com.lumilivre.api.service.LoanRequestService;
 import br.com.lumilivre.api.service.LoanService;
 import br.com.lumilivre.api.service.OutboxPublisherService;
@@ -89,6 +107,8 @@ import br.com.lumilivre.api.service.ReaderRecordsService;
 import br.com.lumilivre.api.service.ReaderService;
 import br.com.lumilivre.api.service.ReservationService;
 import br.com.lumilivre.api.service.infra.EmailService;
+import br.com.lumilivre.api.service.infra.postalcode.PostalAddress;
+import br.com.lumilivre.api.service.infra.postalcode.PostalCodeRouter;
 import br.com.lumilivre.api.service.infra.storage.LocalFilesystemStorageProvider;
 import br.com.lumilivre.api.service.infra.storage.StorageBucket;
 import br.com.lumilivre.api.service.infra.storage.StorageException;
@@ -149,7 +169,10 @@ class ReaderRecordsPostgresTest {
     @Autowired private ReservationService reservationService;
     @Autowired private OutboxPublisherService publisher;
     @Autowired private DailyJobRunner dailyJobs;
+    @Autowired private BookInterestService interestService;
+    @Autowired private AppUserService userService;
     @MockBean private StorageProvider storage;
+    @MockBean private PostalCodeRouter postalCodes;
     @MockBean private EmailService emailService;
     @TempDir private Path folder;
 
@@ -165,6 +188,7 @@ class ReaderRecordsPostgresTest {
     void aReaderWithAnAccount() {
         // Contêiner só desta classe: cada teste parte do banco vazio.
         jdbc.execute("TRUNCATE reader, app_user, book, audit_log, access_log, outbox_event, job_run CASCADE");
+        jdbc.update("UPDATE library_settings SET library_type = 'STANDARD'");
         number = shortId();
         email = number + "@example.test";
         reader = readerRepository.save(Reader.builder()
@@ -550,7 +574,17 @@ class ReaderRecordsPostgresTest {
         verify(storage).delete(sent, StorageBucket.AVATARS);
     }
 
-    enum Creation { REQUEST_BY_COPY, REQUEST_BY_BOOK, RESERVATION }
+    enum Creation {
+        REQUEST_BY_COPY("book_copy"), REQUEST_BY_BOOK("book_copy"), RESERVATION("book"), INTEREST("book"),
+        LOAN("book_copy"), EDIT("library_settings");
+
+        /** Lida depois do leitor e antes da gravação. */
+        private final String table;
+
+        Creation(String table) {
+            this.table = table;
+        }
+    }
 
     /** O pedido lê o leitor e para na tabela travada; a anonimização termina nesse intervalo. */
     @ParameterizedTest
@@ -559,24 +593,275 @@ class ReaderRecordsPostgresTest {
         jdbc.update("UPDATE reader SET penalty_code = NULL, penalty_expires_at = NULL");
         UUID book = copy.getBook().getId();
         CompletableFuture<Object> created = transaction.execute(status -> {
-            jdbc.execute("LOCK TABLE " + (creation == Creation.RESERVATION ? "book" : "book_copy")
-                    + " IN ACCESS EXCLUSIVE MODE");
+            jdbc.execute("LOCK TABLE " + creation.table + " IN ACCESS EXCLUSIVE MODE");
             CompletableFuture<Object> running = CompletableFuture.supplyAsync(() -> switch (creation) {
                 case REQUEST_BY_COPY -> requestService.solicitarEmprestimo(number, copy.getCopyCode());
                 case REQUEST_BY_BOOK -> requestService.solicitarEmprestimoPorLivro(number, book);
                 case RESERVATION -> reservationService.criarReserva(number, book);
+                case INTEREST -> asTheReader(() -> interestService.marcar(book));
+                case LOAN -> loanService.cadastrar(newLoan());
+                case EDIT -> readerService.atualizar(number, edit().build());
             });
             waitForALock(running);
             assertThat(erasure().orTimeout(20, TimeUnit.SECONDS).join()).isEqualTo(204);
             return running;
         });
 
-        assertThatThrownBy(() -> created.get(20, TimeUnit.SECONDS))
-                .hasRootCauseInstanceOf(BusinessRuleException.class)
-                .hasRootCauseMessage("reader.anonymize.already-erased");
+        if (creation == Creation.LOAN) {
+            // Um empréstimo iniciado antes ainda é aceito; só a mensagem fica de fora.
+            UUID loan = ((Loan) created.orTimeout(20, TimeUnit.SECONDS).join()).getId();
+            assertNothingPersonalIsLeft();
+            loanService.concluirEmprestimo(loan);
+            assertThat(loanRepository.findById(loan).orElseThrow().getStatus()).isEqualTo(LoanStatus.COMPLETED);
+        } else {
+            assertThatThrownBy(() -> created.get(20, TimeUnit.SECONDS))
+                    .hasRootCauseInstanceOf(BusinessRuleException.class)
+                    .hasRootCauseMessage("reader.anonymize.already-erased");
+        }
         assertThat(requestRepository.count()).isZero();
         assertThat(reservationRepository.count()).isZero();
-        assertThat(columnsWith(email)).isEmpty();
+        assertThat(interestRepository.count()).isZero();
+        assertNothingPersonalIsLeft();
+    }
+
+    /** O serviço de CEP pode demorar: a anonimização termina enquanto a edição espera a resposta. */
+    @Test
+    void anEditThatWaitsForThePostalCodeDoesNotHoldTheReader() {
+        when(postalCodes.lookup(any(), any())).thenAnswer(call -> {
+            assertThat(erasure().get(20, TimeUnit.SECONDS)).isEqualTo(204);
+            return Optional.of(new PostalAddress("01310100", "BR", "Rua Nova", null, "Centro", "Cidade Nova", "SP",
+                    null));
+        });
+
+        assertThatThrownBy(() -> readerService.atualizar(number, edit().postalCode("01310100").build()))
+                .isInstanceOf(BusinessRuleException.class).hasMessage("reader.anonymize.already-erased");
+
+        verify(postalCodes).lookup(any(), any());
+        assertNothingPersonalIsLeft();
+    }
+
+    /** A equipe pode preencher de novo um cadastro já apagado. */
+    @Test
+    void anEditStartedAfterTheErasureIsSaved() throws Exception {
+        anonymize(admin, number).andExpect(status().isNoContent());
+
+        readerService.atualizar(number, edit().build());
+
+        assertThat(readerRepository.findById(reader.getId()).orElseThrow())
+                .extracting(Reader::getFullName, Reader::getPhoneNumber, Reader::getEmail)
+                .containsExactly("Ada Byron King", "11900001111", "ada.new@example.test");
+    }
+
+    /** Duas edições ao mesmo tempo: a segunda parte do que a primeira gravou, sem repetir a conta. */
+    @Test
+    void anEditAppliesToTheReaderAsLocked() {
+        when(postalCodes.lookup(any(), any())).thenAnswer(call -> {
+            jdbc.update("UPDATE reader SET phone_number = '11955554444' WHERE id = ?", reader.getId());
+            return Optional.empty();
+        });
+
+        readerService.atualizar(number, edit().phoneNumber(PHONE).postalCode("01310100").build());
+
+        assertThat(readerRepository.findById(reader.getId()).orElseThrow().getPhoneNumber()).isEqualTo(PHONE);
+    }
+
+    /** A recusa já leu o pedido, e com ele o leitor, quando a anonimização termina. */
+    @Test
+    void aRequestRefusedAfterTheErasureLeavesNoMessage() {
+        UUID pending = request(LoanRequestStatus.PENDING).getId();
+
+        transaction.executeWithoutResult(status -> {
+            assertThat(requestRepository.findById(pending).orElseThrow().getReader().getEmail()).isEqualTo(email);
+            assertThat(erasure().orTimeout(20, TimeUnit.SECONDS).join()).isEqualTo(204);
+            requestService.processarSolicitacao(pending, false);
+        });
+
+        assertNothingPersonalIsLeft();
+    }
+
+    /** O lembrete já leu os empréstimos quando o livro volta e o leitor é apagado; o outro leitor recebe o dele. */
+    @Test
+    void aReminderPreparedBeforeTheErasureIsNotStored() {
+        UUID open = loan(LoanStatus.ACTIVE).getId();
+        UUID other = readerWith("grace@example.test").getId();
+        loanTo(other);
+        MessageResolver slow = mock(MessageResolver.class);
+        AtomicBoolean erased = new AtomicBoolean();
+        when(slow.resolve(any(), any(Locale.class), any(Object[].class))).thenAnswer(call -> {
+            if (erased.compareAndSet(false, true)) {
+                CompletableFuture.runAsync(() -> jdbc.update(
+                        "UPDATE loan SET status = 'COMPLETED', returned_at = now() WHERE id = ?", open)).join();
+                assertThat(erasure().get(20, TimeUnit.SECONDS)).isEqualTo(204);
+            }
+            return "text";
+        });
+
+        transaction.executeWithoutResult(status ->
+                new DueDateNotificationJob(loanRepository, publisher, slow).enviarLembretes(LocalDate.now()));
+
+        assertThat(jdbc.queryForList("SELECT recipient_email FROM outbox_event", String.class))
+                .containsExactly("grace@example.test");
+        assertNothingPersonalIsLeft();
+    }
+
+    /** O balcão devolve o livro que o leitor espera enquanto o leitor é apagado. */
+    @Test
+    void theNextReaderErasedDuringAReturnKeepsNoMessage() {
+        Reservation waiting = reservation(reader, ReservationStatus.WAITING, 1);
+        UUID returned = loanToAnotherReader();
+
+        CompletableFuture<Integer> erasure = transaction.execute(status -> {
+            reservationRepository.lockBook(copy.getBook().getId());
+            CompletableFuture<Integer> running = erasure();
+            waitForALock(running);
+            loanService.concluirEmprestimo(returned);
+            return running;
+        });
+
+        assertThat(erasure.orTimeout(20, TimeUnit.SECONDS).join()).isEqualTo(204);
+        assertThat(statusOf(waiting)).isEqualTo(ReservationStatus.CANCELLED);
+        assertNothingPersonalIsLeft();
+    }
+
+    /** Cada um está na fila do livro que o outro segura: os livros, em ordem fixa, decidem quem vai primeiro. */
+    @Test
+    void twoReadersThatWaitForEachOtherAreBothErased() {
+        Reader other = readerWith("grace@example.test");
+        BookCopy second = newCopy();
+        reservation(reader, ReservationStatus.READY, 1);
+        reservation(other, ReservationStatus.WAITING, 2);
+        reservationRepository.save(Reservation.builder().reader(other).book(second.getBook())
+                .status(ReservationStatus.READY).queuePosition(1).build());
+        reservationRepository.save(Reservation.builder().reader(reader).book(second.getBook())
+                .status(ReservationStatus.WAITING).queuePosition(2).build());
+
+        List<CompletableFuture<Integer>> both = transaction.execute(status -> {
+            jdbc.queryForList("SELECT id FROM book FOR UPDATE");
+            List<CompletableFuture<Integer>> running = List.of(erasure(), erasure(other.getRegistrationNumber()));
+            waitForLocks(2, running.get(0));
+            return running;
+        });
+
+        assertThat(both).allSatisfy(erasure ->
+                assertThat(erasure.orTimeout(20, TimeUnit.SECONDS).join()).isEqualTo(204));
+        assertThat(columnsWith("grace@example.test")).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM reservation WHERE status <> 'CANCELLED'", Long.class))
+                .isZero();
+        assertNothingPersonalIsLeft();
+    }
+
+    /** A anonimização espera o próximo da fila, e quem o segura passa a esperar por ela. */
+    @Test
+    void anErasureThatLosesToAnotherChangeAnswersAConflict() throws Exception {
+        Reader next = readerWith("grace@example.test");
+        reservation(reader, ReservationStatus.READY, 1);
+        reservation(next, ReservationStatus.WAITING, 2);
+
+        CompletableFuture<MockHttpServletResponse> erasure = transaction.execute(status -> {
+            // Quem espera há mais tempo confere primeiro, então a anonimização é a desfeita.
+            jdbc.execute("SET LOCAL deadlock_timeout = '15s'");
+            jdbc.queryForList("SELECT id FROM reader WHERE id = ? FOR UPDATE", next.getId());
+            CompletableFuture<MockHttpServletResponse> running = erasureResponse(number);
+            waitForALock(running);
+            jdbc.queryForList("SELECT id FROM reader WHERE id = ? FOR UPDATE", reader.getId());
+            return running;
+        });
+
+        MockHttpServletResponse response = erasure.get(20, TimeUnit.SECONDS);
+        assertThat(response.getStatus()).isEqualTo(409);
+        assertThat(response.getContentAsString()).contains("CONCURRENT_CHANGE");
+        assertNothingWasErased();
+        anonymize(admin, number).andExpect(status().isNoContent());
+    }
+
+    /** A equipe troca o endereço da conta, e o link pedido para ele entra na fila, com a anonimização já iniciada. */
+    @Test
+    void anAccountAddressChangedDuringTheErasureIsErasedToo() {
+        String changed = "changed@example.test";
+
+        CompletableFuture<Integer> erasure = transaction.execute(status -> {
+            userService.updateUser(account.getId(), UserRequest.builder().email(changed).build());
+            authService.solicitarResetSenha(changed);
+            CompletableFuture<Integer> running = erasure();
+            waitForALock(running);
+            return running;
+        });
+
+        assertThat(erasure.orTimeout(20, TimeUnit.SECONDS).join()).isEqualTo(204);
+        assertThat(columnsWith(changed)).isEmpty();
+        assertNothingPersonalIsLeft();
+    }
+
+    /** O leitor informou o endereço de alguém da equipe: o link de senha é da conta da equipe. */
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void theMessagesOfAStaffAccountWithTheSameAddressStay(CapturedOutput output) throws Exception {
+        String shared = admin.getEmail();
+        jdbc.update("DELETE FROM app_user WHERE reader_id = ?", reader.getId());
+        jdbc.update("UPDATE reader SET email = ? WHERE id = ?", shared, reader.getId());
+        outbox(EventType.PASSWORD_RESET, shared.toUpperCase(), "https://app.test/reset");
+        outbox(EventType.LOAN_CREATED, shared, "Olá " + NAME + ", seu empréstimo");
+        outbox(EventType.REQUEST_ACCEPTED, shared, "Sua reserva");
+
+        anonymize(admin, number).andExpect(status().isNoContent());
+
+        assertThat(outboxBodies()).containsExactly("https://app.test/reset");
+        assertThat(output).contains("1 message(s) left in the outbox");
+    }
+
+    /** Dois leitores com o mesmo endereço: só o nome no texto diz de quem é a mensagem. */
+    @Test
+    void theMessagesOfAReaderWithTheSameAddressStay() throws Exception {
+        String shared = "family@example.test";
+        jdbc.update("UPDATE reader SET email = ? WHERE id = ?", shared, reader.getId());
+        account(shared, Role.READER, readerRepository.save(Reader.builder()
+                .registrationNumber(shortId()).fullName(NAME + " Filho").build()));
+        List<String> others = List.of("Olá " + NAME + " Filho, seu empréstimo", "Sua reserva do livro ''" + NAME + "''",
+                "Olá Maria" + NAME + ", seu empréstimo");
+        outbox(EventType.LOAN_CREATED, shared, others.get(0));
+        outbox(EventType.REQUEST_ACCEPTED, shared, others.get(1));
+        outbox(EventType.LOAN_RETURNED, shared, others.get(2));
+        outbox(EventType.PASSWORD_RESET, shared, "https://app.test/reset");
+        outbox(EventType.LOAN_CREATED, shared, "Olá " + NAME + ", seu empréstimo");
+        outbox(EventType.LOAN_RETURNED, shared, "Olá " + NAME.toUpperCase() + ", seu empréstimo");
+        outbox(EventType.PASSWORD_RESET, email, "https://app.test/own-reset");
+
+        anonymize(admin, number).andExpect(status().isNoContent());
+
+        assertThat(outboxBodies()).containsExactlyInAnyOrder(
+                others.get(0), others.get(1), others.get(2), "https://app.test/reset");
+    }
+
+    /** O valor só conta inteiro: dentro de um endereço ou número maior, a linha é de outra pessoa. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "mail | refused \"%s\"           | true",
+            "mail | Key (email)=(%s) exists  | true",
+            "mail | %s                       | true",
+            "mail | not sent to '%s'         | true",
+            "mail | already used by %s.      | true",
+            "mail | refused \"mari%s\"       | false",
+            "mail | refused maria.%s         | false",
+            "mail | refused maria+%s         | false",
+            "mail | refused maria-%s         | false",
+            "mail | refused %s.br            | false",
+            "mail | refused %s-school.test   | false",
+            "cpf  | Key (cpf)=(%s) exists    | true",
+            "cpf  | already used by %s.      | true",
+            "cpf  | Key (code)=(9%s) exists  | false",
+            "cpf  | Key (code)=(%s0) exists  | false",
+    })
+    void anErrorTextIsForgottenOnlyWithTheWholeValue(String kind, String text, boolean forgotten) throws Exception {
+        String address = "a+d.a_1@example.test";
+        jdbc.update("UPDATE reader SET email = ? WHERE id = ?", address, reader.getId());
+        String error = text.formatted(kind.equals("mail") ? address.toUpperCase() : CPF);
+        auditLog("someone", error, NOW);
+        auditLog("someone", "refused aXd.a_1@example.test", NOW);
+
+        anonymize(admin, number).andExpect(status().isNoContent());
+
+        assertThat(jdbc.queryForList("SELECT error_message FROM audit_log WHERE target_id = 'someone'", String.class))
+                .containsExactlyInAnyOrder(forgotten ? null : error, "refused aXd.a_1@example.test");
     }
 
     enum Desk { LOAN, LOAN_AFTER_A_PENALTY, RETURN, DAILY_JOB }
@@ -604,10 +889,7 @@ class ReaderRecordsPostgresTest {
             CompletableFuture<Integer> running = erasure();
             waitForALock(running);
             switch (desk) {
-                case LOAN, LOAN_AFTER_A_PENALTY -> loanService.cadastrar(
-                        br.com.lumilivre.api.dto.loan.LoanRequest.builder().readerRegistrationNumber(number)
-                                .copyCode(copy.getCopyCode()).borrowedAt(OffsetDateTime.now())
-                                .dueAt(OffsetDateTime.now().plusDays(14)).build());
+                case LOAN, LOAN_AFTER_A_PENALTY -> loanService.cadastrar(newLoan());
                 case RETURN -> loanService.concluirEmprestimo(returned);
                 case DAILY_JOB -> reservationService.expirarReservasVencidas();
             }
@@ -627,9 +909,57 @@ class ReaderRecordsPostgresTest {
     private UUID loanToAnotherReader() {
         Reader other = readerRepository.save(Reader.builder()
                 .registrationNumber(shortId()).fullName("Mary Somerville").build());
-        jdbc.update("UPDATE book_copy SET status = 'BORROWED' WHERE id = ?", copy.getId());
-        return loanRepository.save(Loan.builder().reader(other).bookCopy(copy).status(LoanStatus.ACTIVE)
-                .borrowedAt(OffsetDateTime.now().minusDays(1)).dueAt(OffsetDateTime.now().plusDays(1)).build()).getId();
+        return loanTo(other.getId());
+    }
+
+    private UUID loanTo(UUID readerId) {
+        BookCopy lent = newCopyOfTheSameBook();
+        jdbc.update("UPDATE book_copy SET status = 'BORROWED' WHERE id = ?", lent.getId());
+        return loanRepository.save(Loan.builder().reader(readerRepository.findById(readerId).orElseThrow())
+                .bookCopy(lent).status(LoanStatus.ACTIVE).borrowedAt(OffsetDateTime.now().minusDays(1))
+                .dueAt(OffsetDateTime.now().plusDays(1)).build()).getId();
+    }
+
+    private Reader readerWith(String address) {
+        return readerRepository.save(Reader.builder()
+                .registrationNumber(shortId()).fullName("Grace Hopper").email(address).build());
+    }
+
+    private br.com.lumilivre.api.dto.loan.LoanRequest newLoan() {
+        return br.com.lumilivre.api.dto.loan.LoanRequest.builder().readerRegistrationNumber(number)
+                .copyCode(copy.getCopyCode()).borrowedAt(OffsetDateTime.now())
+                .dueAt(OffsetDateTime.now().plusDays(14)).build();
+    }
+
+    /** Todos os valores pessoais mudam, para que qualquer um que escape apareça. */
+    private ReaderRequest.ReaderRequestBuilder edit() {
+        return ReaderRequest.builder().fullName("Ada Byron King").cpf("11144477735").phoneNumber("11900001111")
+                .email("ada.new@example.test").birthDate(LocalDate.of(2008, 12, 11)).street("Rua Nova")
+                .streetNumber(7).addressComplement("Casa 2").district("Bairro Novo").city("Cidade Nova")
+                .stateCode("RJ");
+    }
+
+    private <T> T asTheReader(Supplier<T> action) {
+        CustomUserDetails details = new CustomUserDetails(account);
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(details, null, details.getAuthorities()));
+        try {
+            return action.get();
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+    }
+
+    private void assertNothingPersonalIsLeft() {
+        assertThat(readerRepository.findById(reader.getId()).orElseThrow())
+                .extracting(Reader::getFullName, Reader::getCpf, Reader::getEmail, Reader::getPhoneNumber,
+                        Reader::getBirthDate, Reader::getPostalCode, Reader::getStreet, Reader::getStreetNumber,
+                        Reader::getAddressComplement, Reader::getDistrict, Reader::getCity, Reader::getStateCode)
+                .containsExactly("Leitor anonimizado", null, null, null, null, null, null, null, null, null, null,
+                        null);
+        for (String old : List.of(NAME, email, CPF, PHONE)) {
+            assertThat(columnsWith(old)).as("columns that still have %s", old).isEmpty();
+        }
     }
 
     /** Três e-mails na fila, o segundo para o leitor, que é apagado enquanto o primeiro sai. */
@@ -701,9 +1031,17 @@ class ReaderRecordsPostgresTest {
     }
 
     private CompletableFuture<Integer> erasure() {
+        return erasure(number);
+    }
+
+    private CompletableFuture<Integer> erasure(String registrationNumber) {
+        return erasureResponse(registrationNumber).thenApply(MockHttpServletResponse::getStatus);
+    }
+
+    private CompletableFuture<MockHttpServletResponse> erasureResponse(String registrationNumber) {
         return CompletableFuture.supplyAsync(() -> {
             try {
-                return anonymize(admin, number).andReturn().getResponse().getStatus();
+                return anonymize(admin, registrationNumber, registrationNumber).andReturn().getResponse();
             } catch (Exception e) {
                 throw new IllegalStateException(e);
             }
@@ -711,8 +1049,12 @@ class ReaderRecordsPostgresTest {
     }
 
     private void waitForALock(CompletableFuture<?> running) {
+        waitForLocks(1, running);
+    }
+
+    private void waitForLocks(int expected, CompletableFuture<?> running) {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-        while (!someoneWaitsForALock()) {
+        while (sessionsWaitingForALock() < expected) {
             assertThat(running).as("ended before it reached the locked table").isNotDone();
             assertThat(System.nanoTime()).as("never waited").isLessThan(deadline);
             Thread.onSpinWait();
@@ -736,7 +1078,11 @@ class ReaderRecordsPostgresTest {
     }
 
     private ResultActions anonymize(AppUser caller, String confirmation) throws Exception {
-        return mockMvc.perform(post("/api/readers/" + number + "/anonymize")
+        return anonymize(caller, number, confirmation);
+    }
+
+    private ResultActions anonymize(AppUser caller, String registrationNumber, String confirmation) throws Exception {
+        return mockMvc.perform(post("/api/readers/" + registrationNumber + "/anonymize")
                 .header("Authorization", bearer(caller)).header("Accept-Language", "en-US")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"registrationNumber\":\"" + confirmation + "\"}"));
@@ -784,9 +1130,12 @@ class ReaderRecordsPostgresTest {
     }
 
     private boolean someoneWaitsForALock() {
-        return Boolean.TRUE.equals(jdbc.queryForObject(
-                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity"
-                        + " WHERE datname = current_database() AND wait_event_type = 'Lock')", Boolean.class));
+        return sessionsWaitingForALock() > 0;
+    }
+
+    private int sessionsWaitingForALock() {
+        return jdbc.queryForObject("SELECT count(*) FROM pg_stat_activity"
+                + " WHERE datname = current_database() AND wait_event_type = 'Lock'", Integer.class);
     }
 
     private ReservationStatus statusOf(Reservation reservation) {
@@ -809,6 +1158,15 @@ class ReaderRecordsPostgresTest {
     private Reservation reservation(Reader owner, ReservationStatus status, int position) {
         return reservationRepository.save(Reservation.builder()
                 .reader(owner).book(copy.getBook()).status(status).queuePosition(position).build());
+    }
+
+    private void outbox(EventType type, String recipient, String body) {
+        jdbc.update("INSERT INTO outbox_event (event_type, recipient_email, subject, body, status)"
+                + " VALUES (?, ?, 'subject', ?, 'SENT')", type.name(), recipient, body);
+    }
+
+    private List<String> outboxBodies() {
+        return jdbc.queryForList("SELECT body FROM outbox_event", String.class);
     }
 
     private void outbox(String recipient) {

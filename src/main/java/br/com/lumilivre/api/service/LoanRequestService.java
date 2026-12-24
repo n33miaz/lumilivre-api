@@ -164,7 +164,7 @@ public class LoanRequestService {
         Locale locale = localeFor(reader);
         String subject = messages.resolve(baseKey + ".subject", locale);
         String body = messages.resolve(baseKey + ".body", locale, bookCopy.getBook().getTitle());
-        outboxPublisher.publish(eventType, reader.getEmail(), subject, body, locale);
+        outboxPublisher.publishToReader(eventType, reader, subject, body, locale);
     }
 
     private Locale localeFor(Reader reader) {

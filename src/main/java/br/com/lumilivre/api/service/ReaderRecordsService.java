@@ -18,6 +18,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.dao.OptimisticLockingFailureException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -171,13 +173,7 @@ public class ReaderRecordsService {
         if (!registrationNumber.equals(confirmation)) {
             throw BusinessRuleException.ofKey("reader.anonymize.confirmation-mismatch");
         }
-        Optional<Erased> erased;
-        do {
-            // Espera quem está usando o leitor sem segurar nenhum livro.
-            transaction.executeWithoutResult(status -> lock(registrationNumber));
-            erased = transaction.execute(status -> erase(registrationNumber));
-        } while (erased.isEmpty());
-        String photo = erased.get().photo();
+        String photo = eraseWhenFree(registrationNumber).photo();
         while (photo != null) {
             String removed = photo;
             try {
@@ -187,6 +183,27 @@ public class ReaderRecordsService {
                 throw BusinessRuleException.ofKey("reader.anonymize.photo-not-removed");
             }
             photo = transaction.execute(status -> forgetPhoto(registrationNumber, removed));
+        }
+    }
+
+    /**
+     * Duas anonimizações não esperam uma pela outra: o próximo da fila só é avisado
+     * com o livro travado, e quem está apagando esse leitor teria travado o mesmo
+     * livro antes. Se outra alteração fechar um ciclo e o banco desfizer esta, nada
+     * foi apagado, e a resposta é a de uma alteração simultânea (409), que pode ser
+     * repetida.
+     */
+    private Erased eraseWhenFree(String registrationNumber) {
+        try {
+            Optional<Erased> erased;
+            do {
+                // Espera quem está usando o leitor sem segurar nenhum livro.
+                transaction.executeWithoutResult(status -> lock(registrationNumber));
+                erased = transaction.execute(status -> erase(registrationNumber));
+            } while (erased.isEmpty());
+            return erased.get();
+        } catch (PessimisticLockingFailureException e) {
+            throw new OptimisticLockingFailureException("reader changed during the erasure", e);
         }
     }
 
@@ -211,8 +228,7 @@ public class ReaderRecordsService {
         return BusinessRuleException.ofKey("reader.anonymize.already-erased");
     }
 
-    private record Identity(UUID id, String fullName, String cpf, String phone, String email, String accountEmail,
-            String photo) {
+    private record Identity(UUID id, String fullName, String cpf, String phone, String email, String photo) {
     }
 
     /** @param photo endereço da foto que ainda precisa sair do storage, ou {@code null} */
@@ -247,8 +263,10 @@ public class ReaderRecordsService {
         // Preferência não tem valor institucional e sai com a pessoa (ver V8).
         jdbc.update("DELETE FROM book_interest WHERE reader_id = ?", reader.id());
         // Sem a conta nenhum token emitido é aceito; o link de senha cai em cascata.
-        jdbc.update("DELETE FROM app_user WHERE reader_id = ?", reader.id());
-        eraseFromMessagesAndLogs(reader, registrationNumber);
+        // O endereço dela sai da própria remoção: a equipe pode tê-lo trocado até este instante.
+        String accountEmail = jdbc.queryForList("DELETE FROM app_user WHERE reader_id = ? RETURNING email",
+                String.class, reader.id()).stream().findFirst().orElse(null);
+        eraseFromMessagesAndLogs(reader, accountEmail, registrationNumber);
         // Só escreve se houver o que apagar: o trigger da tabela marcaria uma alteração a cada repetição.
         jdbc.update("""
                 UPDATE reader SET full_name = ?, cpf = NULL, email = NULL, phone_number = NULL, birth_date = NULL,
@@ -278,12 +296,11 @@ public class ReaderRecordsService {
             throw ResourceNotFoundException.ofKey("reader.not-found");
         }
         return jdbc.queryForObject("""
-                SELECT r.id, r.full_name, r.cpf, r.phone_number, r.email, u.email AS account_email, r.avatar_url
-                FROM reader r LEFT JOIN app_user u ON u.reader_id = r.id WHERE r.id = ?
+                SELECT id, full_name, cpf, phone_number, email, avatar_url FROM reader WHERE id = ?
                 """,
                 (rs, row) -> new Identity(rs.getObject("id", UUID.class), rs.getString("full_name"),
                         rs.getString("cpf"), rs.getString("phone_number"), rs.getString("email"),
-                        rs.getString("account_email"), rs.getString("avatar_url")),
+                        rs.getString("avatar_url")),
                 locked.get(0));
     }
 
@@ -304,13 +321,19 @@ public class ReaderRecordsService {
      * trilha fica, com a matrícula no lugar. Um valor que também é de outra pessoa
      * fica como está: a linha pode ser dela.
      */
-    private void eraseFromMessagesAndLogs(Identity reader, String registrationNumber) {
-        Set<String> emails = distinctTexts(reader.email(), reader.accountEmail());
-        emails.forEach(email ->
-                jdbc.update("DELETE FROM outbox_event WHERE lower(recipient_email) = lower(?)", email));
+    private void eraseFromMessagesAndLogs(Identity reader, String accountEmail, String registrationNumber) {
+        Set<String> emails = distinctTexts(reader.email(), accountEmail);
+        int messagesKept = 0;
+        for (String email : emails) {
+            if (belongsToSomebodyElse(reader.id(), email, "")) {
+                messagesKept += removeOwnMessages(reader, email, email.equalsIgnoreCase(accountEmail));
+            } else {
+                jdbc.update("DELETE FROM outbox_event WHERE lower(recipient_email) = lower(?)", email);
+            }
+        }
 
         Set<String> numbers = distinctTexts(reader.cpf(), reader.phone());
-        Set<String> values = distinctTexts(reader.fullName(), reader.email(), reader.accountEmail(), reader.cpf(),
+        Set<String> values = distinctTexts(reader.fullName(), reader.email(), accountEmail, reader.cpf(),
                 reader.phone());
         values.remove(registrationNumber);
         values.removeIf(ReaderRecordsService::wasErased);
@@ -332,9 +355,38 @@ public class ReaderRecordsService {
                         digits, false, registrationNumber);
             }
         }
-        if (kept > 0) {
-            log.info("Reader erasure: {} value(s) left in the logs because somebody else has them too.", kept);
+        if (kept + messagesKept > 0) {
+            log.info("Reader erasure: {} value(s) left in the logs and {} message(s) left in the outbox"
+                    + " because somebody else has them too.", kept, messagesKept);
         }
+    }
+
+    /**
+     * O endereço também é de outra pessoa, então só sai a mensagem que se sabe ser
+     * deste leitor. O link de senha é da conta que tem o endereço, e só uma o tem. Os
+     * outros textos vão só para leitores: são deste quando a outra pessoa é da equipe.
+     * Entre leitores, só os de empréstimo e devolução trazem o nome de quem recebe.
+     *
+     * @return quantas mensagens ficaram para esse endereço
+     */
+    private int removeOwnMessages(Identity reader, String email, boolean ownAccount) {
+        jdbc.update("""
+                WITH other AS (
+                    SELECT lower(r.full_name) AS name FROM reader r LEFT JOIN app_user u ON u.reader_id = r.id
+                    WHERE r.id <> ? AND lower(trim(?)) IN (lower(trim(r.email::text)), lower(trim(u.email::text))))
+                DELETE FROM outbox_event e
+                WHERE lower(e.recipient_email) = lower(?)
+                  AND CASE WHEN e.event_type = 'PASSWORD_RESET' THEN ?
+                           ELSE NOT EXISTS (SELECT 1 FROM other)
+                                OR (e.event_type IN ('LOAN_CREATED', 'LOAN_RETURNED') AND e.body ~* ?
+                                    AND NOT EXISTS (
+                                        SELECT 1 FROM other WHERE strpos(lower(e.body), other.name) > 0
+                                           AND (strpos(lower(?), other.name) = 0 OR lower(?) = other.name)))
+                      END
+                """, reader.id(), email, email, ownAccount, wholeValue(reader.fullName()), reader.fullName(),
+                reader.fullName());
+        return jdbc.queryForObject("SELECT count(*) FROM outbox_event WHERE lower(recipient_email) = lower(?)",
+                Integer.class, email);
     }
 
     private boolean belongsToSomebodyElse(UUID readerId, String value, String digits) {
@@ -375,9 +427,18 @@ public class ReaderRecordsService {
     /** Linhas antigas podem trazer a mensagem do banco, que cita o valor recusado. */
     private void forgetInErrors(String value) {
         for (String table : List.of("access_log", "audit_log")) {
-            jdbc.update("UPDATE " + table + " SET error_message = NULL WHERE strpos(lower(error_message), lower(?)) > 0",
-                    value);
+            jdbc.update("UPDATE " + table + " SET error_message = NULL WHERE error_message ~* ?", wholeValue(value));
         }
+    }
+
+    /**
+     * Expressão do PostgreSQL que encontra o valor inteiro, e não dentro de um
+     * endereço, nome ou número maior. Um ponto final não conta como continuação.
+     */
+    private static String wholeValue(String value) {
+        String part = "[[:alnum:]_%+~@-]";
+        return "(?<!" + part + "|\\.)" + value.strip().replaceAll("[\\\\^$.|?*+()\\[\\]{}]", "\\\\$0")
+                + "(?!\\.*" + part + ")";
     }
 
     /** @return uma foto enviada durante a remoção, que também precisa sair, ou {@code null} */
