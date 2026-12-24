@@ -26,8 +26,8 @@ public interface ReservationRepository extends JpaRepository<Reservation, UUID> 
 
     /**
      * Segura a linha do livro ate o fim da transacao: a fila e os exemplares livres
-     * de um livro so mudam um de cada vez, tambem com dois servidores. Chame antes
-     * de ler reservas ou de tocar em exemplares, sempre nesta ordem.
+     * de um livro so mudam um de cada vez, tambem com dois servidores.
+     * Ordem das travas: livro (varios, por id), depois reserva ou exemplar.
      */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT b FROM Book b WHERE b.id = :bookId")
