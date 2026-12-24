@@ -13,6 +13,7 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import br.com.lumilivre.api.dto.book.BookCopyCounts;
+import br.com.lumilivre.api.dto.common.IdCount;
 import br.com.lumilivre.api.enums.BookCopyStatus;
 import br.com.lumilivre.api.model.BookCopy;
 import jakarta.persistence.LockModeType;
@@ -84,8 +85,16 @@ public interface BookCopyRepository extends JpaRepository<BookCopy, UUID> {
     BookCopyCounts contarExemplares(@Param("bookId") UUID bookId,
             @Param("available") BookCopyStatus available);
 
-    @Query("SELECT e FROM BookCopy e WHERE e.book.id = :bookId AND e.status = :status")
-    List<BookCopy> findByBookIdAndStatus(@Param("bookId") UUID bookId, @Param("status") BookCopyStatus status);
+    Optional<BookCopy> findFirstByBook_IdAndStatus(UUID bookId, BookCopyStatus status);
+
+    /** Exemplares de cada livro; livro sem exemplar fica de fora. */
+    @Query(value = """
+            SELECT book_id AS id, COUNT(*) AS total
+            FROM book_copy
+            WHERE book_id = ANY(:bookIds)
+            GROUP BY book_id
+            """, nativeQuery = true)
+    List<IdCount> countByBooks(@Param("bookIds") UUID[] bookIds);
 
     @Query("""
           SELECT ex FROM BookCopy ex
@@ -106,7 +115,6 @@ public interface BookCopyRepository extends JpaRepository<BookCopy, UUID> {
             @Param("fim") OffsetDateTime fim);
 
     default Optional<BookCopy> findFirstAvailable(UUID bookId) {
-        List<BookCopy> lista = findByBookIdAndStatus(bookId, BookCopyStatus.AVAILABLE);
-        return lista.isEmpty() ? Optional.empty() : Optional.of(lista.get(0));
+        return findFirstByBook_IdAndStatus(bookId, BookCopyStatus.AVAILABLE);
     }
 }

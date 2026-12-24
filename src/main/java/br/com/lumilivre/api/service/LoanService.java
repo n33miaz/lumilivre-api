@@ -315,7 +315,7 @@ public class LoanService {
     public long getContagemAtrasadosReal() {
         OffsetDateTime now = OffsetDateTime.now();
         return loanRepository.countByStatusIn(List.of(LoanStatus.OVERDUE))
-                + loanRepository.findByStatusAndDueAtBefore(LoanStatus.ACTIVE, now).size();
+                + loanRepository.countByStatusAndDueAtBefore(LoanStatus.ACTIVE, now);
     }
 
     @Cacheable(value = DASHBOARD_ACTIVE_OVERDUE_COUNT)

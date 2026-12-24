@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayOutputStream;
@@ -20,6 +21,7 @@ import java.util.Set;
 import java.util.UUID;
 
 import br.com.lumilivre.api.config.MessageResolver;
+import br.com.lumilivre.api.dto.common.IdCount;
 import br.com.lumilivre.api.dto.course.CourseStatisticsResponse;
 import br.com.lumilivre.api.enums.BookCopyStatus;
 import br.com.lumilivre.api.enums.LoanStatus;
@@ -119,7 +121,7 @@ class ReportServiceTest {
     }
 
     @Test
-    void readerReportCountsLoansAcrossRelevantStatusesAndWritesPdf() throws Exception {
+    void readerReportCountsLoansOnceAndWritesPdf() throws Exception {
         Reader reader = reader();
         when(readerRepository.findForReport(
                 eq(3),
@@ -128,9 +130,7 @@ class ReportServiceTest {
                 eq(PenaltyCode.WARNING),
                 any(),
                 any())).thenReturn(List.of(reader));
-        when(loanRepository.countByReader_RegistrationNumberAndStatus("2025001", LoanStatus.ACTIVE)).thenReturn(1L);
-        when(loanRepository.countByReader_RegistrationNumberAndStatus("2025001", LoanStatus.COMPLETED)).thenReturn(2L);
-        when(loanRepository.countByReader_RegistrationNumberAndStatus("2025001", LoanStatus.OVERDUE)).thenReturn(3L);
+        when(loanRepository.countByReaders(new UUID[] { reader.getId() })).thenReturn(List.of(total(reader.getId(), 6L)));
 
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         service().gerarRelatorioLeitoresPorFiltros(
@@ -144,9 +144,8 @@ class ReportServiceTest {
                 Locale.US);
 
         assertPdf(out);
-        verify(loanRepository).countByReader_RegistrationNumberAndStatus("2025001", LoanStatus.ACTIVE);
-        verify(loanRepository).countByReader_RegistrationNumberAndStatus("2025001", LoanStatus.COMPLETED);
-        verify(loanRepository).countByReader_RegistrationNumberAndStatus("2025001", LoanStatus.OVERDUE);
+        verify(loanRepository).countByReaders(new UUID[] { reader.getId() });
+        verifyNoMoreInteractions(loanRepository);
     }
 
     @Test
@@ -174,7 +173,7 @@ class ReportServiceTest {
                 eq("SOFTCOVER"),
                 any(),
                 any())).thenReturn(List.of(book));
-        when(bookCopyRepository.countByBook_Id(book.getId())).thenReturn(4L);
+        when(bookCopyRepository.countByBooks(new UUID[] { book.getId() })).thenReturn(List.of(total(book.getId(), 4L)));
 
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         service().gerarRelatorioLivrosFiltrados(
@@ -190,7 +189,7 @@ class ReportServiceTest {
                 Locale.US);
 
         assertPdf(out);
-        verify(bookCopyRepository).countByBook_Id(book.getId());
+        verify(bookCopyRepository).countByBooks(new UUID[] { book.getId() });
     }
 
     @Test
@@ -245,6 +244,20 @@ class ReportServiceTest {
                 messages);
     }
 
+    private static IdCount total(UUID id, long total) {
+        return new IdCount() {
+            @Override
+            public UUID getId() {
+                return id;
+            }
+
+            @Override
+            public long getTotal() {
+                return total;
+            }
+        };
+    }
+
     private static void assertPdf(ByteArrayOutputStream out) {
         assertThat(out.size()).isGreaterThan(100);
         assertThat(out.toString(StandardCharsets.ISO_8859_1)).startsWith("%PDF");
@@ -252,6 +265,7 @@ class ReportServiceTest {
 
     private static Reader reader() {
         return Reader.builder()
+                .id(UUID.randomUUID())
                 .registrationNumber("2025001")
                 .fullName("Ada Lovelace")
                 .course(new Course(1, "Computer Science", List.of()))
