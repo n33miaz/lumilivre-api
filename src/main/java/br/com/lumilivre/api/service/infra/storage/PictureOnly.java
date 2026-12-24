@@ -132,7 +132,10 @@ final class PictureOnly {
         read = next;
     }
 
-    /** Dados comprimidos: vão até um marcador que não seja FF00 (byte 0xFF) nem RST0 a RST7. */
+    /**
+     * Dados comprimidos: vão até um marcador que não seja FF00 (byte 0xFF) nem RST0 a RST7.
+     * Antes de um marcador pode haver 0xFF repetido.
+     */
     private void copyScan() {
         int end = read;
         while (true) {
@@ -142,6 +145,10 @@ final class PictureOnly {
                 continue;
             }
             int next = in[end + 1] & 0xFF;
+            if (next == 0xFF) {
+                end++;
+                continue;
+            }
             if (next != 0 && (next < 0xD0 || next > 0xD7)) {
                 copy(end - read);
                 return;
@@ -202,6 +209,8 @@ final class PictureOnly {
             int length = ByteBuffer.wrap(in).getInt(read);
             require(length >= 0 && length <= in.length - read - 12);
             String type = typeAt(read + 4);
+            // O IHDR tem 13 bytes e só existe no começo.
+            require(!"IHDR".equals(type) || length == 13 && read == 8);
             switch (type) {
                 case "IHDR", "PLTE", "IDAT", "IEND",
                         "tRNS", "gAMA", "cHRM", "sRGB", "iCCP", "cICP", "sBIT", "bKGD", "pHYs",
@@ -212,7 +221,7 @@ final class PictureOnly {
                     read += length + 12;
                 }
             }
-            dataSeen |= "IDAT".equals(type);
+            dataSeen |= "IDAT".equals(type) && length > 0;
             if ("IEND".equals(type)) {
                 require(dataSeen);
                 return result();
@@ -247,9 +256,12 @@ final class PictureOnly {
             require(size <= end - read);
             String type = typeAt(read);
             if (type.equals("VP8 ") || type.equals("VP8L") || type.equals("ALPH")) {
+                // O cabeçalho do quadro tem 10 bytes no VP8 e 5 no VP8L.
+                require(!type.equals("VP8 ") || length >= 10);
+                require(!type.equals("VP8L") || length >= 5);
                 present |= type.equals("ALPH") ? ALPHA_FLAG : IMAGE_SEEN;
-                // No VP8L, o bit depois da largura e da altura diz se há transparência.
-                if (type.equals("VP8L") && length >= 5 && (in[read + 12] & 0x10) != 0) {
+                // O VP8L pode ter transparência nos dados, e o bit que a anuncia é só uma dica.
+                if (type.equals("VP8L")) {
                     present |= ALPHA_FLAG;
                 }
                 copy(size);
@@ -258,7 +270,9 @@ final class PictureOnly {
                 int frame = written;
                 int next = read + size;
                 copy(24);
-                present |= webpChunks(next, true);
+                int shown = webpChunks(next, true);
+                require((shown & IMAGE_SEEN) != 0);
+                present |= shown;
                 littleEndian(out).putInt(frame + 4, written - frame - 8);
             } else if (type.equals("VP8X") && !inFrame) {
                 require(length == 10 && read == 12);
@@ -275,6 +289,8 @@ final class PictureOnly {
 
     private byte[] gif() {
         boolean imageSeen = false;
+        // Onde está, na saída, o controle que espera o próximo desenho; -1 quando não há.
+        int control = -1;
         requireAvailable(13);
         copyWithColours(13, in[10]);
         while (true) {
@@ -295,29 +311,41 @@ final class PictureOnly {
                     read = start;
                     copy(end - start);
                     imageSeen = true;
+                    control = -1;
                 }
-                case 0x21 -> gifExtension();
+                case 0x21 -> control = gifExtension(control);
                 default -> require(false);
             }
         }
     }
 
-    /** Fica o tempo e a transparência do quadro (F9) e o número de repetições (FF); outra extensão sai. */
-    private void gifExtension() {
+    /**
+     * Fica o tempo e a transparência do quadro (F9) e o número de repetições (FF); outra extensão sai.
+     * Devolve onde está o controle que ainda espera um desenho.
+     */
+    private int gifExtension(int control) {
+        int pending = control;
         int start = read;
         read += 2;
         skipSubBlocks();
         int next = read;
         read = start;
         if (matches(in, start, "!\u00F9\4")) {
+            pending = written;
             copy(7);
             out[written++] = 0;
         } else if (matches(in, start, "!\u00FF\u000BNETSCAPE2.0\3\1")
                 || matches(in, start, "!\u00FF\u000BANIMEXTS1.0\3\1")) {
             copy(18);
             out[written++] = 0;
+        } else if (pending >= 0 && matches(in, start, "!\1")) {
+            // O texto simples também é um desenho: o controle de 8 bytes era dele e sai junto.
+            System.arraycopy(out, pending + 8, out, pending, written - pending - 8);
+            written -= 8;
+            pending = -1;
         }
         read = next;
+        return pending;
     }
 
     /** Cada sub-bloco começa pelo seu tamanho, e um de tamanho zero encerra a sequência. */

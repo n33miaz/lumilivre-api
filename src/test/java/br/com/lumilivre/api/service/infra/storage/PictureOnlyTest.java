@@ -32,6 +32,7 @@ import javax.imageio.ImageWriter;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -39,6 +40,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 class PictureOnlyTest {
 
     private static final byte[] DETAILS = ascii("DETAILS");
+    /** O cabeçalho de um quadro VP8 de 1x1. */
+    private static final byte[] LOSSY = HexFormat.of().parseHex("1002009d012a01000100");
 
     @ParameterizedTest
     @EnumSource(value = StorageBucket.class, names = { "COVERS", "AVATARS" })
@@ -122,6 +125,15 @@ class PictureOnlyTest {
         assertThat(PictureOnly.of(withBlock, StorageBucket.COVERS)).isEqualTo(photo);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = { "ffffd012ffd9", "ffffffd712ffd9", "ff00ffd9", "ffffd9" })
+    void jpegKeepsFillBytesInTheScan(String end) {
+        byte[] jpeg = image("jpg");
+        byte[] photo = join(Arrays.copyOf(jpeg, jpeg.length - 2), HexFormat.of().parseHex(end));
+
+        assertThat(PictureOnly.of(photo, StorageBucket.COVERS)).isEqualTo(photo);
+    }
+
     @Test
     void pngKeepsOnlyThePicture() throws Exception {
         byte[] gamma = pngChunk("gAMA", new byte[] { 0, 0, (byte) 0xB1, (byte) 0x8F });
@@ -133,6 +145,19 @@ class PictureOnlyTest {
 
         assertThat(stored).isEqualTo(pngWith(gamma));
         assertThat(pixels(stored)).isEqualTo(pixels(photo));
+    }
+
+    @ParameterizedTest
+    @MethodSource("pngsWithoutWhatTheyNeed")
+    void pngWithoutWhatItNeedsIsRefused(byte[] picture) {
+        assertRefused(picture);
+    }
+
+    @Test
+    void pngKeepsAnEmptyDataChunkAmongOthers() {
+        byte[] photo = pngWith(pngChunk("IDAT", new byte[0]));
+
+        assertThat(PictureOnly.of(photo, StorageBucket.COVERS)).isEqualTo(photo);
     }
 
     @Test
@@ -268,11 +293,42 @@ class PictureOnlyTest {
         assertThat(PictureOnly.of(webpWith(0xFF), StorageBucket.COVERS)).isEqualTo(webpWith(0x10));
     }
 
+    @ParameterizedTest
+    @CsvSource({ "'VP8 ', 0", "'VP8 ', 9", "VP8L, 0", "VP8L, 4" })
+    void webpWithAPictureShorterThanItsHeaderIsRefused(String type, int length) {
+        assertRefused(webpAnimation(0, webpChunk(type, new byte[length])));
+    }
+
+    /** O bit de transparência do VP8L é só uma dica: a flag declarada fica. */
+    @Test
+    void webpKeepsTheDeclaredTransparencyOfALosslessPicture() {
+        byte[] photo = webpAnimation(0x10, webpChunk("VP8L", HexFormat.of().parseHex("2f00000000")));
+
+        assertThat(PictureOnly.of(photo, StorageBucket.COVERS)).isEqualTo(photo);
+    }
+
+    @Test
+    void webpDropsTheTransparencyFlagOfALossyPictureWithoutAlpha() {
+        byte[] photo = webpAnimation(0x10, webpChunk("VP8 ", LOSSY));
+
+        assertThat(PictureOnly.of(photo, StorageBucket.COVERS))
+                .isEqualTo(webpAnimation(0, webpChunk("VP8 ", LOSSY)));
+    }
+
+    @Test
+    void webpAnimationWithAFrameWithoutPictureIsRefused() {
+        byte[] start = webpChunk("ANIM", new byte[6]);
+        byte[] whole = frame(webpChunk("VP8 ", LOSSY));
+
+        assertRefused(webpAnimation(0x02, start, whole, frame()));
+        assertRefused(webpAnimation(0x02, start, frame(webpChunk("ALPH", new byte[3])), whole));
+    }
+
     @Test
     void webpAnimationKeepsOnlyThePictureOfEachFrame() {
         byte[] start = webpChunk("ANIM", new byte[6]);
         byte[] alpha = webpChunk("ALPH", new byte[3]);
-        byte[] lossy = webpChunk("VP8 ", new byte[5]);
+        byte[] lossy = webpChunk("VP8 ", LOSSY);
         byte[] clean = webpAnimation(0x12, start, frame(alpha, lossy), frame(lossy));
         byte[] photo = webpAnimation(0x1E, start, frame(alpha, lossy, webpChunk("zzzz", DETAILS)),
                 webpChunk("zzzz", DETAILS), frame(webpChunk("EXIF", DETAILS), lossy), webpChunk("XMP ", DETAILS));
@@ -316,6 +372,31 @@ class PictureOnlyTest {
         assertThat(frames(stored)).hasDimensions(3, 40 * 24).isDeepEqualTo(frames(photo));
     }
 
+    /** O texto simples sai, e o controle que era dele sai junto. */
+    @Test
+    void gifDropsTheControlBlockOfAPlainText() {
+        byte[] control = gifBlock(0xF9, new byte[] { 1, 50, 0, 0 });
+        byte[] text = gifBlock(0x01, new byte[12], DETAILS);
+        byte[] repetitions = gifBlock(0xFF, ascii("NETSCAPE2.0"), new byte[] { 1, 0, 0 });
+        byte[] comment = gifBlock(0xFE, DETAILS);
+
+        assertThat(PictureOnly.of(gifWith(control, text), StorageBucket.COVERS)).isEqualTo(gifWith());
+        assertThat(PictureOnly.of(gifWith(control, repetitions, comment, text), StorageBucket.COVERS))
+                .isEqualTo(gifWith(repetitions));
+        assertThat(PictureOnly.of(animatedGif(control, text), StorageBucket.COVERS)).isEqualTo(animatedGif());
+    }
+
+    @Test
+    void gifKeepsTheControlBlockOfAnImage() {
+        byte[] control = gifBlock(0xF9, new byte[] { 1, 50, 0, 0 });
+        byte[] repetitions = gifBlock(0xFF, ascii("NETSCAPE2.0"), new byte[] { 1, 0, 0 });
+
+        assertThat(PictureOnly.of(gifWith(control, gifBlock(0xFE, DETAILS), repetitions), StorageBucket.COVERS))
+                .isEqualTo(gifWith(control, repetitions));
+        assertThat(PictureOnly.of(animatedGif(gifBlock(0x01, new byte[12], DETAILS)), StorageBucket.COVERS))
+                .isEqualTo(animatedGif());
+    }
+
     @Test
     void otherTypesGoOnUntouched() {
         byte[] pdf = ascii("%PDF-1.7\nDETAILS\n%%EOF");
@@ -334,8 +415,21 @@ class PictureOnlyTest {
 
     static Stream<byte[]> cleanPictures() {
         return Stream.of(image("jpg"), image("png"), webpWith(0),
-                webpAnimation(0x02, webpChunk("ANIM", new byte[6]), frame(webpChunk("VP8 ", new byte[5]))),
+                webpAnimation(0x02, webpChunk("ANIM", new byte[6]), frame(webpChunk("VP8 ", LOSSY))),
                 image("gif"), animatedGif());
+    }
+
+    /** IHDR de outro tamanho, repetido, e imagem sem dados. */
+    static Stream<byte[]> pngsWithoutWhatTheyNeed() {
+        byte[] png = image("png");
+        byte[] signature = Arrays.copyOf(png, 8);
+        byte[] afterHeader = Arrays.copyOfRange(png, 33, png.length);
+        return Stream.of(
+                join(signature, pngChunk("IHDR", new byte[0]), afterHeader),
+                join(signature, pngChunk("IHDR", new byte[12]), afterHeader),
+                join(signature, pngChunk("IHDR", new byte[14]), afterHeader),
+                pngWith(pngChunk("IHDR", Arrays.copyOfRange(png, 16, 29))),
+                join(Arrays.copyOf(png, 33), pngChunk("IDAT", new byte[0]), pngChunk("IEND", new byte[0])));
     }
 
     private static void assertRefused(byte[] bytes) {
