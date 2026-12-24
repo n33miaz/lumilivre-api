@@ -1,32 +1,52 @@
 package br.com.lumilivre.api.service;
 
+import java.time.Clock;
+import java.time.Duration;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionOperations;
 
+import br.com.lumilivre.api.domain.policy.PenaltyPolicy;
 import br.com.lumilivre.api.model.OutboxEvent;
 import br.com.lumilivre.api.model.OutboxEvent.EventStatus;
 import br.com.lumilivre.api.model.OutboxEvent.EventType;
 import br.com.lumilivre.api.repository.OutboxEventRepository;
 import br.com.lumilivre.api.service.infra.EmailService;
-import lombok.RequiredArgsConstructor;
 
 @Service
-@RequiredArgsConstructor
 public class OutboxPublisherService {
 
     private static final Logger log = LoggerFactory.getLogger(OutboxPublisherService.class);
-    private static final int MAX_RETRIES = 3;
     private static final Locale DEFAULT_LOCALE = Locale.forLanguageTag("pt-BR");
 
     private final OutboxEventRepository outboxRepository;
     private final EmailService emailService;
+    private final TransactionOperations transaction;
+    private final Clock clock;
+    private final int batchSize;
+    private final List<Duration> retryDelays;
+
+    public OutboxPublisherService(OutboxEventRepository outboxRepository, EmailService emailService,
+            TransactionOperations transaction, Clock clock,
+            @Value("${app.outbox.batch-size:20}") int batchSize,
+            @Value("${app.outbox.retry-delays:1m,5m,15m,1h,3h,8h,24h}") List<Duration> retryDelays) {
+        this.outboxRepository = outboxRepository;
+        this.emailService = emailService;
+        this.transaction = transaction;
+        this.clock = clock;
+        this.batchSize = batchSize;
+        this.retryDelays = retryDelays;
+    }
 
     /**
      * Persiste um evento no outbox usando o locale padrão (pt-BR).
@@ -40,52 +60,88 @@ public class OutboxPublisherService {
     /**
      * Persiste um evento no outbox dentro da transação do chamador, registrando o
      * locale do destinatário para que o envio assíncrono renderize o shell do
-     * e-mail no mesmo idioma do assunto/corpo já resolvidos.
+     * e-mail no mesmo idioma do assunto/corpo já resolvidos. Sem endereço não há
+     * o que enviar, e nenhum evento é criado.
      */
     @Transactional
     public void publish(EventType type, String recipientEmail, String subject, String body, Locale locale) {
+        if (recipientEmail == null || recipientEmail.isBlank()) {
+            log.debug("Outbox event skipped, recipient has no e-mail: type={}", type);
+            return;
+        }
         OutboxEvent event = OutboxEvent.builder()
                 .eventType(type)
                 .recipientEmail(recipientEmail)
                 .subject(subject)
                 .body(body)
+                .createdAt(OffsetDateTime.now(clock))
                 .locale(locale != null ? locale.toLanguageTag() : DEFAULT_LOCALE.toLanguageTag())
                 .build();
         outboxRepository.save(event);
         log.debug("Outbox event persisted: type={}, recipient={}, locale={}", type, recipientEmail, event.getLocale());
     }
 
-    /**
-     * Processa eventos PENDING a cada 30 segundos.
-     * Falha de SMTP não reverte a transação principal.
-     */
-    @Scheduled(fixedDelay = 30_000)
-    @Transactional
+    /** Envia um lote pequeno de eventos vencidos, cada um na sua transação. */
+    @Scheduled(fixedDelayString = "${app.outbox.interval:30s}")
     public void processPendingEvents() {
-        List<OutboxEvent> pending = outboxRepository
-                .findByStatusAndRetryCountLessThan(EventStatus.PENDING, MAX_RETRIES);
+        for (int sent = 0; sent < batchSize; sent++) {
+            if (!Boolean.TRUE.equals(transaction.execute(status -> processNextDue()))) {
+                return;
+            }
+        }
+    }
 
-        for (OutboxEvent event : pending) {
-            try {
-                dispatch(event);
-                event.setStatus(EventStatus.SENT);
-                event.setProcessedAt(OffsetDateTime.now());
-                log.info("Outbox email sent: id={}, type={}", event.getId(), event.getEventType());
-            } catch (Exception e) {
-                event.setRetryCount(event.getRetryCount() + 1);
-                event.setNextRetryAt(OffsetDateTime.now().plusMinutes(5L * event.getRetryCount()));
-
-                if (event.getRetryCount() >= MAX_RETRIES) {
-                    event.setStatus(EventStatus.FAILED);
-                    log.error("Outbox event failed after {} retries: id={}, recipient={}",
-                            MAX_RETRIES, event.getId(), event.getRecipientEmail());
-                } else {
-                    log.warn("Outbox email retry {}/{}: id={}, error={}",
-                            event.getRetryCount(), MAX_RETRIES, event.getId(), e.getMessage());
-                }
+    /** A linha fica travada até o commit, então outro publisher não a envia junto. */
+    private boolean processNextDue() {
+        OffsetDateTime now = OffsetDateTime.now(clock);
+        Optional<OutboxEvent> next = outboxRepository.lockNextDue(now);
+        next.ifPresent(event -> {
+            if (isStale(event, now)) {
+                event.setStatus(EventStatus.FAILED);
+                log.warn("Outbox event no longer valid, not sent: id={}, type={}", event.getId(), event.getEventType());
+            } else {
+                deliver(event);
             }
             outboxRepository.save(event);
+        });
+        return next.isPresent();
+    }
+
+    private void deliver(OutboxEvent event) {
+        try {
+            dispatch(event);
+            event.setStatus(EventStatus.SENT);
+            event.setProcessedAt(OffsetDateTime.now(clock));
+            log.info("Outbox email sent: id={}, type={}", event.getId(), event.getEventType());
+        } catch (Exception e) {
+            int failures = event.getRetryCount() + 1;
+            event.setRetryCount(failures);
+            if (failures > retryDelays.size()) {
+                event.setStatus(EventStatus.FAILED);
+                log.error("Outbox event failed after {} tries: id={}, recipient={}",
+                        failures, event.getId(), event.getRecipientEmail());
+            } else {
+                event.setNextRetryAt(OffsetDateTime.now(clock).plus(retryDelays.get(failures - 1)));
+                log.warn("Outbox email failed {} time(s), next try at {}: id={}, error={}",
+                        failures, event.getNextRetryAt(), event.getId(), e.getMessage());
+            }
         }
+    }
+
+    /**
+     * As novas tentativas podem durar mais que o conteúdo: o link de redefinição
+     * vence, e o lembrete fala de "hoje" e "amanhã" e é refeito a cada dia.
+     */
+    private static boolean isStale(OutboxEvent event, OffsetDateTime now) {
+        return switch (event.getEventType()) {
+            case PASSWORD_RESET -> !event.getCreatedAt().plusMinutes(AuthService.TOKEN_TTL_MINUTES).isAfter(now);
+            case LOAN_REMINDER -> libraryDay(event.getCreatedAt()).isBefore(libraryDay(now));
+            default -> false;
+        };
+    }
+
+    private static LocalDate libraryDay(OffsetDateTime instant) {
+        return instant.atZoneSameInstant(PenaltyPolicy.LIBRARY_ZONE).toLocalDate();
     }
 
     /**

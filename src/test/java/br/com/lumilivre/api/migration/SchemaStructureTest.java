@@ -55,7 +55,7 @@ class SchemaStructureTest {
                 "book", "book_genre", "book_copy", "book_interest",
                 "loan", "loan_request", "reservation",
                 "app_content", "password_reset_token",
-                "outbox_event", "audit_log"
+                "outbox_event", "audit_log", "job_run"
         );
 
         // thesis foi generalizado em app_content e nao existe mais

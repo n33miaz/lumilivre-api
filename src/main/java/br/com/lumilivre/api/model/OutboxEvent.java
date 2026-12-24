@@ -28,6 +28,7 @@ public class OutboxEvent {
         LOAN_RETURNED,
         REQUEST_ACCEPTED,
         REQUEST_REJECTED,
+        LOAN_REMINDER,
         /**
          * Recuperação de senha. Único tipo em que {@code body} não é o texto do
          * e-mail e sim o <b>link de redefinição</b>: o envio usa o template

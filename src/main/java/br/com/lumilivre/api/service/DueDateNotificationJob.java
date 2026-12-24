@@ -1,90 +1,83 @@
 package br.com.lumilivre.api.service;
 
-import java.time.OffsetDateTime;
+import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.util.Locale;
-
 import br.com.lumilivre.api.config.MessageResolver;
+import br.com.lumilivre.api.domain.policy.PenaltyPolicy;
 import br.com.lumilivre.api.enums.LoanStatus;
 import br.com.lumilivre.api.model.Loan;
+import br.com.lumilivre.api.model.OutboxEvent.EventType;
+import br.com.lumilivre.api.model.Reader;
 import br.com.lumilivre.api.repository.LoanRepository;
-import br.com.lumilivre.api.service.infra.EmailService;
 import lombok.RequiredArgsConstructor;
 
+/** Lembretes de devolução pelo outbox; quem chama é o {@link DailyJobRunner}. */
 @Service
 @RequiredArgsConstructor
 public class DueDateNotificationJob {
 
     private static final Logger log = LoggerFactory.getLogger(DueDateNotificationJob.class);
 
+    /** Lembrete de cada distância até o vencimento; as outras não têm lembrete. */
+    private static final Map<Long, String> UPCOMING = Map.of(
+            0L, "email.loan-due-today",
+            1L, "email.loan-due-1day",
+            3L, "email.loan-due-3days");
+
     private final LoanRepository loanRepository;
-    private final EmailService emailService;
+    private final OutboxPublisherService outboxPublisher;
     private final MessageResolver messages;
 
-    @Scheduled(cron = "0 0 8 * * *")
+    /** Uma mensagem por leitor, com uma linha por empréstimo e o mais urgente primeiro. */
     @Transactional
-    public void enviarLembretes() {
-        OffsetDateTime now = OffsetDateTime.now();
+    public void enviarLembretes(LocalDate today) {
+        Map<UUID, List<Loan>> byReader = loanRepository
+                .findByStatusIn(List.of(LoanStatus.ACTIVE, LoanStatus.OVERDUE)).stream()
+                .filter(loan -> reminderKey(loan, today) != null)
+                .sorted(Comparator.comparing(Loan::getDueAt))
+                .collect(Collectors.groupingBy(
+                        loan -> loan.getReader().getId(), LinkedHashMap::new, Collectors.toList()));
 
-        notificarWindowDias(now, 3, "email.loan-due-3days.subject", "email.loan-due-3days.body");
-        notificarWindowDias(now, 1, "email.loan-due-1day.subject", "email.loan-due-1day.body");
-        notificarWindowDias(now, 0, "email.loan-due-today.subject", "email.loan-due-today.body");
-        notificarAtrasados();
+        byReader.values().forEach(loans -> publicarLembrete(loans, today));
+        log.info("DueDateNotificationJob: {} reader(s) with loans to be reminded of.", byReader.size());
     }
 
-    private void notificarWindowDias(OffsetDateTime now, int daysAhead, String subjectKey, String bodyKey) {
-        OffsetDateTime start = now.plusDays(daysAhead).withHour(0).withMinute(0).withSecond(0).withNano(0);
-        OffsetDateTime end = start.plusDays(1);
-
-        List<Loan> vencendo = loanRepository
-                .findByStatusAndDueAtGreaterThanEqual(LoanStatus.ACTIVE, start)
-                .stream()
-                .filter(e -> e.getDueAt().isBefore(end))
-                .toList();
-
-        for (Loan loan : vencendo) {
-            String bookTitle = loan.getBookCopy().getBook().getTitle();
-            Locale locale = resolveReaderLocale(loan);
-            emailService.enviarNotificacaoEmprestimo(
-                    loan.getReader().getEmail(), subjectKey, bodyKey, bookTitle, locale);
-        }
-
-        if (!vencendo.isEmpty()) {
-            log.info("DueDateNotificationJob: {} reminder(s) D-{} sent.", vencendo.size(), daysAhead);
-        }
+    private void publicarLembrete(List<Loan> loans, LocalDate today) {
+        Reader reader = loans.get(0).getReader();
+        Locale locale = resolveReaderLocale(reader);
+        String subject = messages.resolve(reminderKey(loans.get(0), today) + ".subject", locale);
+        String body = loans.stream()
+                .map(loan -> messages.resolve(reminderKey(loan, today) + ".body", locale,
+                        loan.getBookCopy().getBook().getTitle()))
+                .collect(Collectors.joining("\n"));
+        outboxPublisher.publish(EventType.LOAN_REMINDER, reader.getEmail(), subject, body, locale);
     }
 
-    private void notificarAtrasados() {
-        List<Loan> overdue = loanRepository.findByStatus(LoanStatus.OVERDUE);
-
-        for (Loan loan : overdue) {
-            String bookTitle = loan.getBookCopy().getBook().getTitle();
-            Locale locale = resolveReaderLocale(loan);
-            emailService.enviarNotificacaoEmprestimo(
-                    loan.getReader().getEmail(),
-                    "email.loan-overdue.subject",
-                    "email.loan-overdue.body",
-                    bookTitle, locale);
-        }
-
-        if (!overdue.isEmpty()) {
-            log.info("DueDateNotificationJob: {} overdue notification(s) sent.", overdue.size());
-        }
+    /**
+     * Conta dias de calendário da biblioteca, não o status: o job pode rodar a
+     * qualquer hora, e quem devolve no dia ainda não está atrasado.
+     */
+    private static String reminderKey(Loan loan, LocalDate today) {
+        long daysLeft = ChronoUnit.DAYS.between(today,
+                loan.getDueAt().atZoneSameInstant(PenaltyPolicy.LIBRARY_ZONE).toLocalDate());
+        return daysLeft < 0 ? "email.loan-overdue" : UPCOMING.get(daysLeft);
     }
 
-    private Locale resolveReaderLocale(Loan loan) {
-        try {
-            String tag = loan.getReader().getAppUser().getPreferredLocale();
-            return tag != null ? Locale.forLanguageTag(tag) : Locale.forLanguageTag("pt-BR");
-        } catch (Exception e) {
-            return Locale.forLanguageTag("pt-BR");
-        }
+    private static Locale resolveReaderLocale(Reader reader) {
+        String tag = reader.getAppUser() != null ? reader.getAppUser().getPreferredLocale() : null;
+        return Locale.forLanguageTag(tag != null && !tag.isBlank() ? tag : "pt-BR");
     }
 }

@@ -36,11 +36,16 @@ for locale in pt_BR en_US; do
   expected=$(printf '%s\n' "$operation_ids" | sed -E 's/.*/swagger.operation.&.summary\nswagger.operation.&.description/' | LC_ALL=C sort)
   defined=$(find "$SWAGGER_I18N_DIR" -name "*_${locale}.properties" -exec sed -nE 's/^[[:space:]]*(swagger\.operation\.[A-Za-z0-9_.-]+)[[:space:]]*=.*/\1/p' {} + | LC_ALL=C sort -u)
 
+  if ! missing=$(LC_ALL=C comm -23 <(printf '%s\n' "$expected") <(printf '%s\n' "$defined")); then
+    echo "ERROR: could not compare the $locale swagger bundles with the controllers."
+    exit 1
+  fi
+
   while IFS= read -r key; do
     [ -n "$key" ] || continue
     operation_id="${key#swagger.operation.}"
     report "Missing ${key##*.} key for operation '${operation_id%.*}' in $locale swagger bundles."
-  done < <(LC_ALL=C comm -23 <(printf '%s\n' "$expected") <(printf '%s\n' "$defined"))
+  done <<< "$missing"
 done
 
 if [ "$GAPS" -ne 0 ]; then
