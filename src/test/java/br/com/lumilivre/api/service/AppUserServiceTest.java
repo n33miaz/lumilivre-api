@@ -26,6 +26,7 @@ import br.com.lumilivre.api.model.AppUser;
 import br.com.lumilivre.api.model.Reader;
 import br.com.lumilivre.api.repository.AppUserRepository;
 import br.com.lumilivre.api.repository.PasswordResetTokenRepository;
+import br.com.lumilivre.api.repository.ReaderRepository;
 import br.com.lumilivre.api.service.infra.EmailService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -56,6 +57,9 @@ class AppUserServiceTest {
 
     @Mock
     private AppUserRepository appUserRepository;
+
+    @Mock
+    private ReaderRepository readerRepository;
 
     @Mock
     private PasswordResetTokenRepository tokenRepository;
@@ -139,7 +143,7 @@ class AppUserServiceTest {
                 .password("initial-pass")
                 .role(Role.ADMIN)
                 .build();
-        when(appUserRepository.existsByEmail("admin@example.test")).thenReturn(true);
+        when(appUserRepository.existsByEmailIgnoreCase("admin@example.test")).thenReturn(true);
 
         assertThatExceptionOfType(BusinessRuleException.class)
                 .isThrownBy(() -> service().createAdmin(request))
@@ -169,7 +173,7 @@ class AppUserServiceTest {
 
         assertThat(result.getEmail()).isEqualTo("new@example.test");
         assertThat(result.getPasswordHash()).isEqualTo("new-hash");
-        verify(appUserRepository).existsByEmail("new@example.test");
+        verify(appUserRepository).existsByEmailIgnoreCase("new@example.test");
     }
 
     @Test
@@ -500,7 +504,8 @@ class AppUserServiceTest {
     }
 
     private AppUserService service() {
-        return new AppUserService(emailService, passwordEncoder, appUserRepository, tokenRepository, messages);
+        return new AppUserService(emailService, passwordEncoder, appUserRepository, readerRepository,
+                tokenRepository, messages);
     }
 
     @Test

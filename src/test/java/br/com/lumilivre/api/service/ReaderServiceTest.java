@@ -258,7 +258,7 @@ class ReaderServiceTest {
     @Test
     void createReaderRejectsDuplicateEmailBeforeCreatingAppUser() {
         ReaderRequest request = request().build();
-        when(appUserRepository.existsByEmail("ada@example.test")).thenReturn(true);
+        when(appUserRepository.existsByEmailIgnoreCase("ada@example.test")).thenReturn(true);
 
         assertThatExceptionOfType(BusinessRuleException.class)
                 .isThrownBy(() -> service().cadastrar(request))

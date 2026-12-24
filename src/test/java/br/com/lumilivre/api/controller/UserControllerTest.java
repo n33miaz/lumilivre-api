@@ -1,5 +1,6 @@
 package br.com.lumilivre.api.controller;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
@@ -8,6 +9,7 @@ import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -15,6 +17,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import br.com.lumilivre.api.config.I18nConfig;
 import br.com.lumilivre.api.config.MessageResolver;
 import br.com.lumilivre.api.config.MethodSecuritySliceConfig;
+import br.com.lumilivre.api.dto.user.UserRequest;
 import br.com.lumilivre.api.dto.user.UserStatusRequest;
 import br.com.lumilivre.api.enums.Role;
 import br.com.lumilivre.api.mapper.UserMapper;
@@ -25,6 +28,7 @@ import br.com.lumilivre.api.security.ReaderAuthorizationService;
 import br.com.lumilivre.api.service.AppUserService;
 import br.com.lumilivre.api.service.EnumLabelResolver;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
@@ -34,6 +38,7 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.http.MediaType;
 import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 import java.util.List;
 import java.util.UUID;
@@ -111,6 +116,24 @@ class UserControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(header().string("Content-Language", "pt-BR"))
                 .andExpect(jsonPath("$.active").value(false));
+    }
+
+    @Test
+    void anEmailIsTrimmedBeforeItsFormatIsChecked() throws Exception {
+        when(userService.createAdmin(any())).thenReturn(AppUser.builder().role(Role.LIBRARIAN).build());
+
+        mockMvc.perform(createWith("  ")).andExpect(status().isBadRequest());
+        mockMvc.perform(createWith(" ada@example.test ")).andExpect(status().isCreated());
+
+        ArgumentCaptor<UserRequest> request = ArgumentCaptor.forClass(UserRequest.class);
+        verify(userService).createAdmin(request.capture());
+        assertThat(request.getValue().getEmail()).isEqualTo("ada@example.test");
+    }
+
+    private static MockHttpServletRequestBuilder createWith(String email) {
+        return post("/api/users").with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"email\": \"%s\", \"password\": \"chuva-de-papel-77\"}".formatted(email));
     }
 
     @Test

@@ -15,9 +15,13 @@ import java.net.Socket;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Flow;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -29,13 +33,12 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.util.ReflectionTestUtils;
-import org.springframework.web.multipart.MultipartFile;
+
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 
 class SupabaseStorageProviderTest {
 
-    // Assinatura PNG válida (a validação agora é por magic bytes).
-    private static final byte[] PNG_BYTES = {
-            (byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x00 };
+    private static final byte[] PNG_BYTES = TestPictures.image("png");
 
     private static final String OWN_NAME = "0b8f7f5e-6f0b-4c43-9b55-3f1a2f0c9d11_photo.png";
     private static final String FOLDER = "http://supabase.test/storage/v1/object/public/avatars/avatars/";
@@ -47,7 +50,8 @@ class SupabaseStorageProviderTest {
     @BeforeEach
     void setUp() {
         httpClient = mock(HttpClient.class);
-        provider = new SupabaseStorageProvider(Duration.ofSeconds(1), Duration.ofMillis(300));
+        provider = new SupabaseStorageProvider(Duration.ofSeconds(1), Duration.ofMillis(300),
+                CircuitBreakerRegistry.ofDefaults());
         ReflectionTestUtils.setField(provider, "supabaseUrl", "http://supabase.test");
         ReflectionTestUtils.setField(provider, "supabaseKey", "service-role-key");
         ReflectionTestUtils.setField(provider, "bucketCapas", "covers");
@@ -74,6 +78,31 @@ class SupabaseStorageProviderTest {
     }
 
     @Test
+    void uploadSendsOnlyThePicture() throws Exception {
+        byte[] photo = TestPictures.jpegWith(TestPictures.segment(0xFE, "note".getBytes()));
+
+        assertSent(photo, StorageBucket.AVATARS, "image/jpeg", TestPictures.image("jpg"));
+    }
+
+    @Test
+    void uploadSendsAThesisAsReceived() throws Exception {
+        byte[] pdf = "%PDF-1.7 content".getBytes();
+
+        assertSent(pdf, StorageBucket.THESES, "application/pdf", pdf);
+    }
+
+    @Test
+    void uploadRejectsACutPicture() {
+        MockMultipartFile cut = new MockMultipartFile(
+                "file", "capa.png", "image/png", Arrays.copyOf(PNG_BYTES, PNG_BYTES.length - 1));
+
+        assertThatThrownBy(() -> provider.upload(cut, StorageBucket.COVERS))
+                .isInstanceOf(StorageException.class)
+                .hasMessageContaining("image");
+        verifyNoInteractions(httpClient);
+    }
+
+    @Test
     void uploadSanitizesUnsafeFilenameCharacters() throws Exception {
         MockMultipartFile cover = new MockMultipartFile(
                 "file", "imagem com espaco & simbolos.png", "image/png", PNG_BYTES);
@@ -94,8 +123,8 @@ class SupabaseStorageProviderTest {
 
         assertThatThrownBy(() -> provider.upload(cover, StorageBucket.COVERS))
                 .isInstanceOf(StorageException.class)
-                .hasMessageContaining("500")
-                .hasMessageContaining("internal error");
+                .hasMessageContaining("temporarily unavailable")
+                .cause().hasMessageContaining("500").hasMessageContaining("internal error");
     }
 
     @Test
@@ -146,25 +175,15 @@ class SupabaseStorageProviderTest {
 
         assertThatThrownBy(() -> provider.upload(cover, StorageBucket.COVERS))
                 .isInstanceOf(StorageException.class)
-                .hasMessageContaining("connection reset");
-    }
-
-    @Test
-    void fallbackTranslatesCircuitOpenToStorageException() {
-        Throwable cause = new RuntimeException("circuit open");
-        MultipartFile file = new MockMultipartFile("file", "x.png", "image/png", "x".getBytes());
-
-        assertThatThrownBy(() -> ReflectionTestUtils.invokeMethod(
-                provider, "uploadFallback", file, StorageBucket.COVERS, cause))
-                .isInstanceOf(StorageException.class)
-                .hasMessageContaining("temporarily unavailable");
+                .cause().hasMessageContaining("connection reset");
     }
 
     /** A resposta começa e o corpo nunca termina: o prazo tem de valer mesmo assim. */
     @Test
     @Timeout(20)
     void uploadGivesUpWhenTheStorageStopsAnswering() throws Exception {
-        SupabaseStorageProvider real = new SupabaseStorageProvider(Duration.ofSeconds(1), Duration.ofMillis(300));
+        SupabaseStorageProvider real = new SupabaseStorageProvider(Duration.ofSeconds(1), Duration.ofMillis(300),
+                CircuitBreakerRegistry.ofDefaults());
         try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             ReflectionTestUtils.setField(real, "supabaseUrl", "http://127.0.0.1:" + server.getLocalPort());
             ReflectionTestUtils.setField(real, "supabaseKey", "service-role-key");
@@ -184,7 +203,7 @@ class SupabaseStorageProviderTest {
             assertThatThrownBy(() -> real.upload(
                     new MockMultipartFile("file", "photo.png", "image/png", PNG_BYTES), StorageBucket.AVATARS))
                     .isInstanceOf(StorageException.class)
-                    .hasMessageContaining("did not answer");
+                    .cause().hasMessageContaining("did not answer");
             connection.join().close();
         }
     }
@@ -272,6 +291,41 @@ class SupabaseStorageProviderTest {
         stubResponse(400, "{\"statusCode\":\"404\",\"error\":\"not_found\",\"message\":\"Object not found\"}");
 
         assertThatCode(() -> provider.delete(OWN_FILE, StorageBucket.AVATARS)).doesNotThrowAnyException();
+    }
+
+    private void assertSent(byte[] received, StorageBucket bucket, String type, byte[] sent) throws Exception {
+        stubResponse(200, "");
+
+        provider.upload(new MockMultipartFile("file", "file", null, received), bucket);
+
+        ArgumentCaptor<HttpRequest> captor = ArgumentCaptor.forClass(HttpRequest.class);
+        verify(httpClient).sendAsync(captor.capture(), any(HttpResponse.BodyHandler.class));
+        HttpRequest request = captor.getValue();
+        assertThat(request.headers().firstValue("Content-Type")).contains(type);
+        assertThat(request.bodyPublisher().orElseThrow().contentLength()).isEqualTo(sent.length);
+        HttpResponse.BodySubscriber<byte[]> body = HttpResponse.BodySubscribers.ofByteArray();
+        request.bodyPublisher().orElseThrow().subscribe(new Flow.Subscriber<ByteBuffer>() {
+            @Override
+            public void onSubscribe(Flow.Subscription subscription) {
+                body.onSubscribe(subscription);
+            }
+
+            @Override
+            public void onNext(ByteBuffer item) {
+                body.onNext(List.of(item));
+            }
+
+            @Override
+            public void onError(Throwable error) {
+                body.onError(error);
+            }
+
+            @Override
+            public void onComplete() {
+                body.onComplete();
+            }
+        });
+        assertThat(body.getBody().toCompletableFuture().join()).isEqualTo(sent);
     }
 
     private void httpClientAnswersAgain() throws Exception {

@@ -27,10 +27,13 @@ import br.com.lumilivre.api.enums.Role;
 import br.com.lumilivre.api.exception.custom.BusinessRuleException;
 import br.com.lumilivre.api.exception.custom.ResourceNotFoundException;
 import br.com.lumilivre.api.model.AppUser;
+import br.com.lumilivre.api.model.Reader;
 import br.com.lumilivre.api.repository.AppUserRepository;
 import br.com.lumilivre.api.repository.PasswordResetTokenRepository;
+import br.com.lumilivre.api.repository.ReaderRepository;
 import br.com.lumilivre.api.security.Auditable;
 import br.com.lumilivre.api.security.CustomUserDetails;
+import br.com.lumilivre.api.service.infra.AfterCommit;
 import br.com.lumilivre.api.service.infra.EmailService;
 import jakarta.persistence.criteria.Predicate;
 import lombok.RequiredArgsConstructor;
@@ -42,6 +45,7 @@ public class AppUserService {
     private final EmailService emailService;
     private final PasswordEncoder passwordEncoder;
     private final AppUserRepository appUserRepository;
+    private final ReaderRepository readerRepository;
     private final PasswordResetTokenRepository passwordResetTokenRepository;
     private final MessageResolver messages;
 
@@ -99,9 +103,7 @@ public class AppUserService {
         if (appUser.getEmail() == null || appUser.getEmail().isBlank()) {
             throw BusinessRuleException.ofKey("user.email.required");
         }
-        if (appUserRepository.existsByEmail(appUser.getEmail())) {
-            throw BusinessRuleException.ofKey("user.email.in-use");
-        }
+        requireFreeEmail(appUser.getEmail(), null);
         if (rawPassword == null || rawPassword.isBlank()) {
             throw BusinessRuleException.ofKey("user.password.required");
         }
@@ -117,16 +119,23 @@ public class AppUserService {
 
         AppUser savedAppUser = appUserRepository.save(appUser);
 
-        try {
+        AfterCommit.send(() -> {
             Locale locale = localeFor(savedAppUser);
             String roleKey = savedAppUser.getRole() == Role.ADMIN ? "user.role.admin" : "user.role.librarian";
             String roleName = messages.resolve(roleKey, locale);
             emailService.enviarSenhaInicialAdmin(savedAppUser.getEmail(), roleName, rawPassword, locale);
-        } catch (Exception e) {
-            System.err.println("Erro ao enviar email: " + e.getMessage());
-        }
+        });
 
         return savedAppUser;
+    }
+
+    /** Vale também o endereço de um leitor sem conta, menos o do próprio dono desta. */
+    private void requireFreeEmail(String email, Reader owner) {
+        boolean ownRecord = owner != null && email.equalsIgnoreCase(owner.getEmail());
+        if (appUserRepository.existsByEmailIgnoreCase(email)
+                || (!ownRecord && readerRepository.existsByEmailIgnoreCase(email))) {
+            throw BusinessRuleException.ofKey("user.email.in-use");
+        }
     }
 
     private Locale localeFor(AppUser appUser) {
@@ -144,8 +153,8 @@ public class AppUserService {
             throw BusinessRuleException.ofKey("user.email.required");
         }
 
-        if (!email.equals(appUser.getEmail()) && appUserRepository.existsByEmail(email)) {
-            throw BusinessRuleException.ofKey("user.email.in-use");
+        if (!email.equalsIgnoreCase(appUser.getEmail())) {
+            requireFreeEmail(email, appUser.getReader());
         }
 
         appUser.setEmail(email);

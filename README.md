@@ -244,6 +244,8 @@ falha de SMTP nunca desfaz um empréstimo. Desligue tudo com
 - **Troca de senha obrigatória** no primeiro acesso, imposta no servidor por um
   filtro que bloqueia escritas até a troca acontecer.
 - **Upload validado por magic bytes**, não pela extensão nem pelo `Content-Type`.
+- **Capas e fotos guardam só a imagem** — de JPEG, PNG, WEBP e GIF ficam os dados,
+  as cores, a resolução, a animação e, no JPEG, a orientação; o resto fica de fora.
 - **Auditoria** — escritas anotadas com `@Auditable` gravam ator, papel, alvo e
   resultado; tentativas negadas vão para `access_log`.
 - **Teto de paginação** global de 100 itens por página.
