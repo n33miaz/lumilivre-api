@@ -1,11 +1,12 @@
 package br.com.lumilivre.api.service;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.OffsetDateTime;
-import java.util.List;
 
 import org.springframework.stereotype.Service;
 
+import br.com.lumilivre.api.domain.policy.PenaltyPolicy;
 import br.com.lumilivre.api.enums.LoanRequestStatus;
 import br.com.lumilivre.api.enums.LoanStatus;
 import br.com.lumilivre.api.enums.ReservationStatus;
@@ -36,16 +37,17 @@ public class BusinessMetricsService {
     private final LoanRequestRepository loanRequestRepository;
     private final ReservationRepository reservationRepository;
     private final OutboxEventRepository outboxEventRepository;
+    private final Clock clock;
 
     @PostConstruct
     void registerGauges() {
         Gauge.builder("loans.active", loanRepository,
-                        r -> r.countByStatusIn(List.of(LoanStatus.ACTIVE)))
+                        r -> r.countByStatusAndDueAtGreaterThanEqual(LoanStatus.ACTIVE, startOfToday()))
                 .description("Number of active loans")
                 .register(registry);
 
         Gauge.builder("loans.overdue", loanRepository,
-                        r -> r.countByStatusIn(List.of(LoanStatus.OVERDUE)))
+                        r -> r.countOverdue(startOfToday()))
                 .description("Number of overdue loans")
                 .register(registry);
 
@@ -91,22 +93,28 @@ public class BusinessMetricsService {
         // Contagem sozinha não distingue "cinco criados agora" de "cinco parados
         // há três dias". A idade é o sinal de que a fila deixou de drenar.
         Gauge.builder("outbox.oldest_pending_age_seconds", outboxEventRepository,
-                        BusinessMetricsService::oldestPendingAgeSeconds)
+                        this::oldestPendingAgeSeconds)
                 .description("Age in seconds of the oldest pending outbox event")
                 .register(registry);
 
-        // Esgotou os retries: não sai mais sozinho, precisa de gente.
+        // Não sai mais sozinho, precisa de gente: esgotou os retries ou venceu
+        // depois de falhar. O que venceu sem nenhuma tentativa só foi trocado.
         Gauge.builder("outbox.failed", outboxEventRepository,
-                        r -> r.countByStatus(EventStatus.FAILED))
-                .description("Outbox events abandoned after exhausting retries")
+                        r -> r.countByStatus(EventStatus.FAILED)
+                                + r.countByStatusAndRetryCountGreaterThan(EventStatus.DEAD_LETTER, 0))
+                .description("Outbox events given up after at least one failed try: retries exhausted or content expired")
                 .register(registry);
     }
 
-    private static double oldestPendingAgeSeconds(OutboxEventRepository repository) {
+    private OffsetDateTime startOfToday() {
+        return PenaltyPolicy.startOfLibraryDay(PenaltyPolicy.libraryDay(OffsetDateTime.now(clock)));
+    }
+
+    private double oldestPendingAgeSeconds(OutboxEventRepository repository) {
         OffsetDateTime oldest = repository.findOldestCreatedAtByStatus(EventStatus.PENDING);
         if (oldest == null) {
             return 0.0;
         }
-        return Math.max(0, Duration.between(oldest, OffsetDateTime.now()).toSeconds());
+        return Math.max(0, Duration.between(oldest, OffsetDateTime.now(clock)).toSeconds());
     }
 }

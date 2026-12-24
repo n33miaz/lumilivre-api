@@ -1,5 +1,6 @@
 package br.com.lumilivre.api.domain.policy;
 
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 
 import br.com.lumilivre.api.enums.LoanStatus;
@@ -14,8 +15,21 @@ public final class LoanPolicy {
 
     private LoanPolicy() {}
 
-    public static LoanStatus openStatus(OffsetDateTime dueAt, OffsetDateTime now) {
-        return dueAt.isBefore(now) ? LoanStatus.OVERDUE : LoanStatus.ACTIVE;
+    /**
+     * O emprestimo so atrasa quando o dia do vencimento acaba na biblioteca. Nas
+     * consultas a mesma regra e {@code dueAt < PenaltyPolicy.startOfLibraryDay(today)}.
+     */
+    public static boolean isOverdue(OffsetDateTime dueAt, LocalDate today) {
+        return PenaltyPolicy.libraryDay(dueAt).isBefore(today);
+    }
+
+    public static LoanStatus openStatus(OffsetDateTime dueAt, LocalDate today) {
+        return isOverdue(dueAt, today) ? LoanStatus.OVERDUE : LoanStatus.ACTIVE;
+    }
+
+    /** Status que vale hoje: o gravado como ativo pode ter vencido antes de o marcador do dia rodar. */
+    public static LoanStatus currentStatus(LoanStatus stored, OffsetDateTime dueAt, LocalDate today) {
+        return stored == LoanStatus.ACTIVE ? openStatus(dueAt, today) : stored;
     }
 
     public static void validateReaderNotBlocked(PenaltyCode penaltyCode) {
@@ -24,8 +38,8 @@ public final class LoanPolicy {
         }
     }
 
-    public static void validateNotOverdue(LoanStatus status, OffsetDateTime dueAt) {
-        if (status == LoanStatus.OVERDUE || openStatus(dueAt, OffsetDateTime.now()) == LoanStatus.OVERDUE) {
+    public static void validateNotOverdue(LoanStatus status, OffsetDateTime dueAt, LocalDate today) {
+        if (currentStatus(status, dueAt, today) == LoanStatus.OVERDUE) {
             throw new LoanPolicyViolationException("loan.policy-violation.overdue-loans-pending");
         }
     }

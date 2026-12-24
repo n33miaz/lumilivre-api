@@ -5,6 +5,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -12,6 +14,7 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CyclicBarrier;
@@ -38,6 +41,7 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
+import br.com.lumilivre.api.config.MessageResolver;
 import br.com.lumilivre.api.enums.AgeRating;
 import br.com.lumilivre.api.enums.LoanStatus;
 import br.com.lumilivre.api.enums.ReservationStatus;
@@ -49,14 +53,19 @@ import br.com.lumilivre.api.model.Reader;
 import br.com.lumilivre.api.model.Reservation;
 import br.com.lumilivre.api.repository.BookCopyRepository;
 import br.com.lumilivre.api.repository.BookRepository;
+import br.com.lumilivre.api.repository.JobRunRepository;
 import br.com.lumilivre.api.repository.LoanRepository;
 import br.com.lumilivre.api.repository.ReaderRepository;
 import br.com.lumilivre.api.repository.ReservationRepository;
 import br.com.lumilivre.api.service.DailyJobRunner;
+import br.com.lumilivre.api.service.DueDateNotificationJob;
 import br.com.lumilivre.api.service.OutboxPublisherService;
+import br.com.lumilivre.api.service.OverdueMarkerJob;
+import br.com.lumilivre.api.service.ReaderRecordsService;
 import br.com.lumilivre.api.service.ReservationService;
 import br.com.lumilivre.api.service.infra.EmailService;
 import br.com.lumilivre.api.utils.MutableClock;
+import io.micrometer.core.instrument.MeterRegistry;
 
 /** Jobs diarios e fila de e-mail contra o banco: registro do dia, travas e novas tentativas. */
 @Testcontainers(disabledWithoutDocker = true)
@@ -105,6 +114,18 @@ class DailyJobsPostgresTest {
 
     @Autowired
     private OutboxPublisherService publisher;
+
+    @Autowired
+    private OverdueMarkerJob overdueMarker;
+
+    @Autowired
+    private ReaderRecordsService readerRecords;
+
+    @Autowired
+    private JobRunRepository jobRuns;
+
+    @Autowired
+    private MeterRegistry metrics;
 
     @Autowired
     private LoanRepository loanRepository;
@@ -272,6 +293,52 @@ class DailyJobsPostgresTest {
 
         assertThat(delivered).isEmpty();
         assertThat(statuses()).containsExactly("DEAD_LETTER");
+    }
+
+    @Test
+    void aReminderWrittenWhileMidnightPassesBelongsToTheDayOfTheRun() {
+        newLoan(newReader("late@lumilivre.test"), "2026-05-10T12:00:00Z");
+        MessageResolver slow = mock(MessageResolver.class);
+        when(slow.resolve(any(), any(Locale.class), any())).thenReturn("Devolva hoje");
+        when(slow.resolve(any(), any(Locale.class))).thenAnswer(call -> {
+            clock.set(Instant.parse("2026-05-11T03:00:01Z"));
+            return "Assunto";
+        });
+        clock.set(Instant.parse("2026-05-11T02:59:59Z"));
+
+        new DailyJobRunner(overdueMarker, reservationService,
+                new DueDateNotificationJob(loanRepository, publisher, slow),
+                readerRecords, jobRuns, transaction, clock).runDueJobs();
+        publisher.processPendingEvents();
+
+        assertThat(delivered).isEmpty();
+        assertThat(statuses()).containsExactly("DEAD_LETTER");
+
+        runner.runDueJobs();
+        publisher.processPendingEvents();
+
+        assertThat(delivered).containsExactly("late@lumilivre.test");
+    }
+
+    @Test
+    void mailThatExpiredAfterAFailedTryCountsAsFailed() {
+        doThrow(new IllegalStateException("smtp fora"))
+                .when(emailService).enviarEmailResetSenha(any(), any(), any());
+        publisher.publish(EventType.PASSWORD_RESET, "reset@lumilivre.test", "Assunto", "https://lumilivre.test/r");
+        publisher.processPendingEvents();
+        publisher.publish(EventType.LOAN_REMINDER, "leitor@lumilivre.test", "Assunto", "Corpo");
+        assertThat(failedMail()).isZero();
+
+        clock.advance(Duration.ofDays(1));
+        publisher.processPendingEvents();
+
+        // O lembrete venceu sem nenhuma tentativa: foi trocado, nao falhou.
+        assertThat(statuses()).containsExactly("DEAD_LETTER", "DEAD_LETTER");
+        assertThat(failedMail()).isEqualTo(1);
+    }
+
+    private double failedMail() {
+        return metrics.get("outbox.failed").gauge().value();
     }
 
     @Test

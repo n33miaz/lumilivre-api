@@ -38,27 +38,29 @@ public class DailyJobRunner {
 
     @Scheduled(fixedDelayString = "${app.jobs.interval:1h}")
     public void runDueJobs() {
-        runOncePerDay("overdue-marker", overdueMarkerJob::marcarAtrasados);
-        runOncePerDay("reservation-expiry", today -> reservationService.expirarReservasVencidas());
+        runOncePerDay("overdue-marker",
+                now -> overdueMarkerJob.marcarAtrasados(PenaltyPolicy.libraryDay(now)));
+        runOncePerDay("reservation-expiry", now -> reservationService.expirarReservasVencidas());
         runOncePerDay("due-date-reminder", dueDateNotificationJob::enviarLembretes);
-        runOncePerDay("log-retention", today -> readerRecordsService.removeExpiredLogs(OffsetDateTime.now(clock)));
+        runOncePerDay("log-retention", readerRecordsService::removeExpiredLogs);
     }
 
     /**
      * O job e o registro do dia vão na mesma transação: se um falha, nenhum fica
-     * gravado e a próxima hora tenta de novo.
+     * gravado e a próxima hora tenta de novo. O job recebe o instante que decidiu
+     * o dia e não lê o relógio de novo, que pode já estar no dia seguinte.
      */
-    private void runOncePerDay(String jobName, Consumer<LocalDate> job) {
+    private void runOncePerDay(String jobName, Consumer<OffsetDateTime> job) {
         try {
             transaction.executeWithoutResult(status -> {
                 jobRunRepository.insertIfMissing(jobName);
                 Optional<JobRun> run = jobRunRepository.lockIfFree(jobName);
                 OffsetDateTime now = OffsetDateTime.now(clock);
-                LocalDate today = now.atZoneSameInstant(PenaltyPolicy.LIBRARY_ZONE).toLocalDate();
+                LocalDate today = PenaltyPolicy.libraryDay(now);
                 if (run.isEmpty() || today.equals(run.get().getLastSuccessOn())) {
                     return;
                 }
-                job.accept(today);
+                job.accept(now);
                 run.get().setLastSuccessOn(today);
                 run.get().setLastSuccessAt(now);
                 log.info("Daily job finished: {}", jobName);

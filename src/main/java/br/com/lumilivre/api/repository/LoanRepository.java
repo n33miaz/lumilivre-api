@@ -13,7 +13,6 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import br.com.lumilivre.api.dto.common.IdCount;
-import br.com.lumilivre.api.dto.loan.ActiveLoanItem;
 import br.com.lumilivre.api.dto.loan.LoanListItem;
 import br.com.lumilivre.api.enums.LoanStatus;
 import br.com.lumilivre.api.model.Loan;
@@ -28,14 +27,16 @@ public interface LoanRepository extends JpaRepository<Loan, UUID> {
     long countByStatus(LoanStatus status);
 
     // Contagens usadas pelo resumo por status (status-summary). Reproduzem, como
-    // COUNT, exatamente os ramos do filtro avançado: ativo = ACTIVE com dueAt no
-    // futuro; parte dos atrasados = ACTIVE com dueAt já vencido; vence hoje =
-    // dueAt dentro do dia. Assim o número da aba bate com a lista filtrada.
-    long countByStatusAndDueAtGreaterThanEqual(LoanStatus status, OffsetDateTime dataRef);
+    // COUNT, exatamente os ramos do filtro avançado, e recebem o início do dia da
+    // biblioteca: ativo = ACTIVE que vence hoje ou depois; atrasado = OVERDUE ou
+    // ACTIVE que venceu antes de hoje; vence hoje = dueAt dentro do dia. Assim o
+    // número da aba bate com a lista filtrada.
+    long countByStatusAndDueAtGreaterThanEqual(LoanStatus status, OffsetDateTime startOfDay);
 
-    long countByStatusAndDueAtBefore(LoanStatus status, OffsetDateTime dataRef);
+    @Query("SELECT COUNT(e) FROM Loan e WHERE e.status = OVERDUE OR (e.status = ACTIVE AND e.dueAt < :startOfDay)")
+    long countOverdue(@Param("startOfDay") OffsetDateTime startOfDay);
 
-    long countByDueAtBetween(OffsetDateTime inicio, OffsetDateTime fim);
+    long countByDueAtGreaterThanEqualAndDueAtBefore(OffsetDateTime startOfDay, OffsetDateTime startOfNextDay);
 
     /** Uma so instrucao: o emprestimo devolvido ao mesmo tempo ja nao esta ACTIVE e fica como esta. */
     @Modifying(flushAutomatically = true)
@@ -67,7 +68,7 @@ public interface LoanRepository extends JpaRepository<Loan, UUID> {
             JOIN e.reader a
             JOIN e.bookCopy ex
             JOIN ex.book l
-            JOIN a.course c
+            LEFT JOIN a.course c
             WHERE LOWER(a.fullName) LIKE LOWER(CONCAT('%', :texto, '%'))
                OR a.registrationNumber LIKE CONCAT('%', :texto, '%')
                OR LOWER(l.title) LIKE LOWER(CONCAT('%', :texto, '%'))
@@ -92,21 +93,21 @@ public interface LoanRepository extends JpaRepository<Loan, UUID> {
             JOIN e.reader a
             JOIN e.bookCopy ex
             JOIN ex.book l
-            JOIN a.course c
+            LEFT JOIN a.course c
             WHERE
             (
                 (:statusEmprestimo IS NULL) OR
                 (:statusEmprestimo = 'COMPLETED' AND e.status = br.com.lumilivre.api.enums.LoanStatus.COMPLETED) OR
-                (:statusEmprestimo = 'OVERDUE' AND (e.status = br.com.lumilivre.api.enums.LoanStatus.OVERDUE OR (e.status = br.com.lumilivre.api.enums.LoanStatus.ACTIVE AND e.dueAt < :now))) OR
-                (:statusEmprestimo = 'ACTIVE' AND (e.status = br.com.lumilivre.api.enums.LoanStatus.ACTIVE AND e.dueAt >= :now))
+                (:statusEmprestimo = 'OVERDUE' AND (e.status = br.com.lumilivre.api.enums.LoanStatus.OVERDUE OR (e.status = br.com.lumilivre.api.enums.LoanStatus.ACTIVE AND e.dueAt < :startOfDay))) OR
+                (:statusEmprestimo = 'ACTIVE' AND (e.status = br.com.lumilivre.api.enums.LoanStatus.ACTIVE AND e.dueAt >= :startOfDay))
             )
             AND (:tombo IS NULL OR ex.copyCode ILIKE :tombo)
             AND (:livroNome IS NULL OR l.title ILIKE :livroNome)
             AND (:leitorNomeCompleto IS NULL OR a.fullName ILIKE :leitorNomeCompleto)
             AND (cast(:dataEmprestimoInicio as timestamp) IS NULL OR e.borrowedAt >= :dataEmprestimoInicio)
-            AND (cast(:dataEmprestimoFim as timestamp) IS NULL OR e.borrowedAt <= :dataEmprestimoFim)
+            AND (cast(:dataEmprestimoFim as timestamp) IS NULL OR e.borrowedAt < :dataEmprestimoFim)
             AND (cast(:dataDevolucaoInicio as timestamp) IS NULL OR e.dueAt >= :dataDevolucaoInicio)
-            AND (cast(:dataDevolucaoFim as timestamp) IS NULL OR e.dueAt <= :dataDevolucaoFim)
+            AND (cast(:dataDevolucaoFim as timestamp) IS NULL OR e.dueAt < :dataDevolucaoFim)
             """)
     Page<LoanListItem> searchAdvancedListItems(
             @Param("statusEmprestimo") String statusEmprestimo,
@@ -117,7 +118,7 @@ public interface LoanRepository extends JpaRepository<Loan, UUID> {
             @Param("dataEmprestimoFim") OffsetDateTime dataEmprestimoFim,
             @Param("dataDevolucaoInicio") OffsetDateTime dataDevolucaoInicio,
             @Param("dataDevolucaoFim") OffsetDateTime dataDevolucaoFim,
-            @Param("now") OffsetDateTime now,
+            @Param("startOfDay") OffsetDateTime startOfDay,
             Pageable pageable);
 
     @Query("""
@@ -152,7 +153,7 @@ public interface LoanRepository extends JpaRepository<Loan, UUID> {
                 ex.copyCode,
                 a.fullName,
                 a.registrationNumber,
-                a.course.name,
+                c.name,
                 e.borrowedAt,
                 e.dueAt,
                 e.returnedAt
@@ -161,6 +162,7 @@ public interface LoanRepository extends JpaRepository<Loan, UUID> {
             JOIN e.bookCopy ex
             JOIN ex.book l
             JOIN e.reader a
+            LEFT JOIN a.course c
             """)
     Page<LoanListItem> findLoanListItems(Pageable pageable);
 
@@ -195,45 +197,51 @@ public interface LoanRepository extends JpaRepository<Loan, UUID> {
             @Param("idModulo") Integer idModulo);
 
     @Query("""
-            SELECT new br.com.lumilivre.api.dto.loan.ActiveLoanItem(
+            SELECT new br.com.lumilivre.api.dto.loan.LoanListItem(
                 e.id,
+                e.status,
                 l.title,
+                ex.copyCode,
                 a.fullName,
                 a.registrationNumber,
-                ex.copyCode,
-                CAST(e.borrowedAt AS LocalDate),
-                CAST(e.dueAt AS LocalDate),
-                e.status
+                c.name,
+                e.borrowedAt,
+                e.dueAt,
+                e.returnedAt
             )
             FROM Loan e
             JOIN e.reader a
+            LEFT JOIN a.course c
             JOIN e.bookCopy ex
             JOIN ex.book l
             WHERE e.status IN (br.com.lumilivre.api.enums.LoanStatus.ACTIVE, br.com.lumilivre.api.enums.LoanStatus.OVERDUE)
             ORDER BY e.dueAt ASC
             """)
-    List<ActiveLoanItem> findActiveAndOverdueItems();
+    List<LoanListItem> findActiveAndOverdueItems();
 
     @Query("""
-            SELECT new br.com.lumilivre.api.dto.loan.ActiveLoanItem(
+            SELECT new br.com.lumilivre.api.dto.loan.LoanListItem(
                 e.id,
+                e.status,
                 l.title,
+                ex.copyCode,
                 a.fullName,
                 a.registrationNumber,
-                ex.copyCode,
-                CAST(e.borrowedAt AS LocalDate),
-                CAST(e.dueAt AS LocalDate),
-                e.status
+                c.name,
+                e.borrowedAt,
+                e.dueAt,
+                e.returnedAt
             )
             FROM Loan e
             JOIN e.reader a
+            LEFT JOIN a.course c
             JOIN e.bookCopy ex
             JOIN ex.book l
             WHERE e.status = br.com.lumilivre.api.enums.LoanStatus.OVERDUE
-               OR (e.status = br.com.lumilivre.api.enums.LoanStatus.ACTIVE AND e.dueAt < :dataRef)
+               OR (e.status = br.com.lumilivre.api.enums.LoanStatus.ACTIVE AND e.dueAt < :startOfDay)
             ORDER BY e.dueAt ASC
             """)
-    List<ActiveLoanItem> findOverdueItems(@Param("dataRef") OffsetDateTime dataRef);
+    List<LoanListItem> findOverdueItems(@Param("startOfDay") OffsetDateTime startOfDay);
 
     /**
      * Dias entre o emprestimo e a devolucao, com decimais; zero sem devolucoes. A

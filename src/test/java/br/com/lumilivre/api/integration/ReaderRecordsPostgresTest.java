@@ -697,7 +697,7 @@ class ReaderRecordsPostgresTest {
         });
 
         transaction.executeWithoutResult(status ->
-                new DueDateNotificationJob(loanRepository, publisher, slow).enviarLembretes(LocalDate.now()));
+                new DueDateNotificationJob(loanRepository, publisher, slow).enviarLembretes(OffsetDateTime.now()));
 
         assertThat(jdbc.queryForList("SELECT recipient_email FROM outbox_event", String.class))
                 .containsExactly("grace@example.test");
