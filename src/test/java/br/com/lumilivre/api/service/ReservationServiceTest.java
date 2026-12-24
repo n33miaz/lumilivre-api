@@ -26,6 +26,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import br.com.lumilivre.api.config.MessageResolver;
+import br.com.lumilivre.api.enums.BookCopyStatus;
 import br.com.lumilivre.api.enums.ReservationStatus;
 import br.com.lumilivre.api.exception.custom.ResourceNotFoundException;
 import br.com.lumilivre.api.exception.custom.BusinessRuleException;
@@ -33,7 +34,7 @@ import br.com.lumilivre.api.model.Book;
 import br.com.lumilivre.api.model.OutboxEvent.EventType;
 import br.com.lumilivre.api.model.Reservation;
 import br.com.lumilivre.api.model.Reader;
-import br.com.lumilivre.api.repository.BookRepository;
+import br.com.lumilivre.api.repository.BookCopyRepository;
 import br.com.lumilivre.api.repository.ReservationRepository;
 import br.com.lumilivre.api.repository.ReaderRepository;
 
@@ -50,7 +51,7 @@ class ReservationServiceTest {
     private ReaderRepository readerRepository;
 
     @Mock
-    private BookRepository bookRepository;
+    private BookCopyRepository bookCopyRepository;
 
     @Mock
     private OutboxPublisherService outboxPublisher;
@@ -83,8 +84,8 @@ class ReservationServiceTest {
             case "email.reservation-registered.subject" -> "Reserva registrada";
             case "email.reservation-registered.body" ->
                 "Sua reserva do livro '" + first + "' foi registrada (posição " + second + " na fila).";
-            case "email.reservation-pickup.subject" -> "Livro disponível para retirada";
-            case "email.reservation-pickup.body" ->
+            case "email.reservation-ready.subject" -> "Livro disponível para retirada";
+            case "email.reservation-ready.body" ->
                 "O livro '" + first + "' está disponível. Retire até " + second + ".";
             default -> key;
         };
@@ -93,7 +94,7 @@ class ReservationServiceTest {
     @Test
     void criarReservaSavesNextQueuePositionAndPublishesOutbox() {
         when(readerRepository.findByRegistrationNumber("12345")).thenReturn(Optional.of(reader("12345")));
-        when(bookRepository.findById(BOOK_ID)).thenReturn(Optional.of(book()));
+        when(reservationRepository.lockBook(BOOK_ID)).thenReturn(Optional.of(book()));
         when(reservationRepository.findByReader_RegistrationNumberOrderByCreatedAtDesc("12345")).thenReturn(List.of());
         when(reservationRepository.existsByReader_RegistrationNumberAndBook_IdAndStatusIn(eq("12345"), eq(BOOK_ID), any()))
                 .thenReturn(false);
@@ -117,7 +118,7 @@ class ReservationServiceTest {
     @Test
     void criarReservaRejectsDuplicateActiveReservation() {
         when(readerRepository.findByRegistrationNumber("12345")).thenReturn(Optional.of(reader("12345")));
-        when(bookRepository.findById(BOOK_ID)).thenReturn(Optional.of(book()));
+        when(reservationRepository.lockBook(BOOK_ID)).thenReturn(Optional.of(book()));
         when(reservationRepository.findByReader_RegistrationNumberOrderByCreatedAtDesc("12345")).thenReturn(List.of());
         when(reservationRepository.existsByReader_RegistrationNumberAndBook_IdAndStatusIn(eq("12345"), eq(BOOK_ID), any()))
                 .thenReturn(true);
@@ -133,6 +134,7 @@ class ReservationServiceTest {
     @Test
     void cancelarReservaRequiresOwningReader() {
         Reservation reservation = reservation("12345", ReservationStatus.WAITING);
+        when(reservationRepository.findBookIdById(RESERVATION_ID)).thenReturn(Optional.of(BOOK_ID));
         when(reservationRepository.findById(RESERVATION_ID)).thenReturn(Optional.of(reservation));
 
         assertThatThrownBy(() -> service.cancelarReserva(RESERVATION_ID, "99999"))
@@ -144,6 +146,7 @@ class ReservationServiceTest {
     @Test
     void cancelarReservaMarksCancelledForOwner() {
         Reservation reservation = reservation("12345", ReservationStatus.WAITING);
+        when(reservationRepository.findBookIdById(RESERVATION_ID)).thenReturn(Optional.of(BOOK_ID));
         when(reservationRepository.findById(RESERVATION_ID)).thenReturn(Optional.of(reservation));
 
         service.cancelarReserva(RESERVATION_ID, "12345");
@@ -153,12 +156,13 @@ class ReservationServiceTest {
     }
 
     @Test
-    void notificarProximoDaFilaMarksReadyAndPublishesOutbox() {
+    void chamarProximoDaFilaMarksReadyAndPublishesOutbox() {
         Reservation reservation = reservation("12345", ReservationStatus.WAITING);
+        when(bookCopyRepository.countByBookIdAndStatus(BOOK_ID, BookCopyStatus.AVAILABLE)).thenReturn(1L);
         when(reservationRepository.findFirstByBook_IdAndStatusOrderByQueuePositionAsc(BOOK_ID, ReservationStatus.WAITING))
                 .thenReturn(Optional.of(reservation));
 
-        service.notificarProximoDaFila(BOOK_ID);
+        service.chamarProximoDaFila(BOOK_ID);
 
         assertThat(reservation.getStatus()).isEqualTo(ReservationStatus.READY);
         assertThat(reservation.getNotifiedAt()).isNotNull();
@@ -177,8 +181,10 @@ class ReservationServiceTest {
         Reservation expired = reservation("12345", ReservationStatus.READY);
         expired.setExpiresAt(OffsetDateTime.now().minusDays(1));
 
-        when(reservationRepository.findByStatusAndExpiresAtBefore(eq(ReservationStatus.READY), any()))
-                .thenReturn(List.of(expired));
+        when(reservationRepository.findBookIdsWithExpiredPickup(any())).thenReturn(List.of(BOOK_ID));
+        when(reservationRepository.findByBook_IdAndStatusAndExpiresAtBefore(
+                eq(BOOK_ID), eq(ReservationStatus.READY), any())).thenReturn(List.of(expired));
+        when(bookCopyRepository.countByBookIdAndStatus(BOOK_ID, BookCopyStatus.AVAILABLE)).thenReturn(1L);
         when(reservationRepository.expireIfReady(eq(RESERVATION_ID), any())).thenReturn(1);
         Reservation next = reservation("67890", ReservationStatus.WAITING);
         when(reservationRepository.findFirstByBook_IdAndStatusOrderByQueuePositionAsc(BOOK_ID, ReservationStatus.WAITING))
@@ -193,8 +199,9 @@ class ReservationServiceTest {
     @Test
     void aReservationThatIsNoLongerReadyIsLeftAloneAndCallsNobody() {
         Reservation cancelled = reservation("12345", ReservationStatus.READY);
-        when(reservationRepository.findByStatusAndExpiresAtBefore(eq(ReservationStatus.READY), any()))
-                .thenReturn(List.of(cancelled));
+        when(reservationRepository.findBookIdsWithExpiredPickup(any())).thenReturn(List.of(BOOK_ID));
+        when(reservationRepository.findByBook_IdAndStatusAndExpiresAtBefore(
+                eq(BOOK_ID), eq(ReservationStatus.READY), any())).thenReturn(List.of(cancelled));
         lenient().when(reservationRepository.expireIfReady(eq(RESERVATION_ID), any())).thenReturn(0);
 
         service.expirarReservasVencidas();

@@ -14,6 +14,9 @@ public interface LoanRequestRepository extends JpaRepository<LoanRequest, UUID> 
 
     List<LoanRequest> findByReader_RegistrationNumberAndStatus(String registrationNumber, LoanRequestStatus status);
 
+    boolean existsByReader_RegistrationNumberAndStatusAndBookCopy_Book_Id(
+            String registrationNumber, LoanRequestStatus status, UUID bookId);
+
     List<LoanRequest> findByStatus(LoanRequestStatus status);
 
     List<LoanRequest> findAllByOrderByRequestedAtDesc();

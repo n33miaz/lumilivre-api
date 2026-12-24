@@ -180,10 +180,8 @@ public class LoanRequestService {
     private void validarSemPedidoPendente(String matricula, UUID bookId) {
         bookCopyRepository.findAllByBookIdForUpdate(bookId);
 
-        boolean jaPendente = loanRequestRepository
-                .findByReader_RegistrationNumberAndStatus(matricula, LoanRequestStatus.PENDING).stream()
-                .anyMatch(pedido -> bookId.equals(pedido.getBookCopy().getBook().getId()));
-        if (jaPendente) {
+        if (loanRequestRepository.existsByReader_RegistrationNumberAndStatusAndBookCopy_Book_Id(
+                matricula, LoanRequestStatus.PENDING, bookId)) {
             throw BusinessRuleException.ofKey("request.already-pending");
         }
     }

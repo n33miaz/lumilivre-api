@@ -3,6 +3,7 @@ package br.com.lumilivre.api.domain.policy;
 import java.time.OffsetDateTime;
 import java.util.List;
 
+import br.com.lumilivre.api.domain.policy.BookAvailabilityPolicy.BookAvailabilityViolationException;
 import br.com.lumilivre.api.enums.ReservationStatus;
 import br.com.lumilivre.api.exception.custom.BusinessRuleException;
 
@@ -29,6 +30,19 @@ public final class ReservationPolicy {
         }
         if (activeReservations >= MAX_ACTIVE_RESERVATIONS) {
             throw BusinessRuleException.ofKey("reservation.policy.limit-reached", MAX_ACTIVE_RESERVATIONS);
+        }
+    }
+
+    /** Quem nao tem reserva pronta so leva um exemplar que sobre alem dos separados. */
+    public static void validateCopyNotHeld(long freeCopiesLeft, long readyReservations) {
+        if (freeCopiesLeft < readyReservations) {
+            throw new BookAvailabilityViolationException("reservation.policy.copies-held");
+        }
+    }
+
+    public static void validateCancellable(ReservationStatus status) {
+        if (!ACTIVE_STATUSES.contains(status)) {
+            throw BusinessRuleException.ofKey("reservation.already-ended");
         }
     }
 

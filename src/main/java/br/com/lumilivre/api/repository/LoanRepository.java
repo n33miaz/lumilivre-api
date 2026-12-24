@@ -12,6 +12,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import br.com.lumilivre.api.dto.common.IdCount;
 import br.com.lumilivre.api.dto.loan.ActiveLoanItem;
 import br.com.lumilivre.api.dto.loan.LoanListItem;
 import br.com.lumilivre.api.enums.LoanStatus;
@@ -36,32 +37,18 @@ public interface LoanRepository extends JpaRepository<Loan, UUID> {
 
     long countByDueAtBetween(OffsetDateTime inicio, OffsetDateTime fim);
 
-    List<Loan> findByStatusAndDueAtBefore(LoanStatus status, OffsetDateTime now);
-
     /** Uma so instrucao: o emprestimo devolvido ao mesmo tempo ja nao esta ACTIVE e fica como esta. */
     @Modifying(flushAutomatically = true)
     @Query("UPDATE Loan e SET e.status = OVERDUE WHERE e.status = ACTIVE AND e.dueAt < :limit")
     int markOverdueDueBefore(@Param("limit") OffsetDateTime limit);
 
-    List<Loan> findByStatusAndDueAtGreaterThanEqual(LoanStatus status, OffsetDateTime now);
-
     List<Loan> findByReader_RegistrationNumber(String registrationNumber);
 
-    List<Loan> findByBorrowedAtGreaterThanEqual(OffsetDateTime dataInicio);
-
     List<Loan> findByBookCopy_CopyCode(String copyCode);
-
-    List<Loan> findByBorrowedAtBetween(OffsetDateTime inicio, OffsetDateTime fim);
-
-    List<Loan> findByDueAtBetween(OffsetDateTime inicio, OffsetDateTime fim);
-
-    boolean existsByBookCopy_CopyCodeAndStatus(String copyCode, LoanStatus status);
 
     boolean existsByBookCopy_CopyCodeAndStatusIn(String copyCode, List<LoanStatus> statuses);
 
     long countByReader_RegistrationNumberAndStatus(String registrationNumber, LoanStatus status);
-
-    List<Loan> findByStatus(LoanStatus status);
 
     @Query("""
             SELECT new br.com.lumilivre.api.dto.loan.LoanListItem(
@@ -248,13 +235,40 @@ public interface LoanRepository extends JpaRepository<Loan, UUID> {
             """)
     List<ActiveLoanItem> findOverdueItems(@Param("dataRef") OffsetDateTime dataRef);
 
-    default Double avgReturnDays() {
-        return findByStatus(LoanStatus.COMPLETED).stream()
-                .filter(loan -> loan.getBorrowedAt() != null && loan.getDueAt() != null)
-                .mapToDouble(loan -> java.time.Duration
-                        .between(loan.getBorrowedAt(), loan.getDueAt())
-                        .toHours() / 24.0)
-                .average()
-                .orElse(0.0);
-    }
+    /**
+     * Dias entre o emprestimo e a devolucao, com decimais; zero sem devolucoes. A
+     * mesma conta de mv_dashboard_stats.
+     */
+    @Query(value = """
+            SELECT CAST(COALESCE(AVG(EXTRACT(EPOCH FROM (returned_at - borrowed_at)) / 86400.0), 0) AS double precision)
+            FROM loan
+            WHERE status = 'COMPLETED'
+              AND borrowed_at IS NOT NULL
+              AND returned_at IS NOT NULL
+            """, nativeQuery = true)
+    Double avgReturnDays();
+
+    /** Emprestimos de cada leitor, em qualquer status; quem nao tem nenhum fica de fora. */
+    @Query(value = """
+            SELECT reader_id AS id, COUNT(*) AS total
+            FROM loan
+            WHERE reader_id = ANY(:readerIds)
+            GROUP BY reader_id
+            """, nativeQuery = true)
+    List<IdCount> countByReaders(@Param("readerIds") UUID[] readerIds);
+
+    @Query("""
+            SELECT DISTINCT LOWER(g.name)
+            FROM Loan e
+            JOIN e.bookCopy.book.genres g
+            WHERE e.reader.registrationNumber = :matricula
+            """)
+    List<String> findBorrowedGenreNames(@Param("matricula") String matricula);
+
+    @Query("""
+            SELECT DISTINCT e.bookCopy.book.id
+            FROM Loan e
+            WHERE e.reader.registrationNumber = :matricula
+            """)
+    List<UUID> findBorrowedBookIds(@Param("matricula") String matricula);
 }

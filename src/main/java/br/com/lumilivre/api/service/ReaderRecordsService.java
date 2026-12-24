@@ -262,7 +262,7 @@ public class ReaderRecordsService {
         jdbc.update("UPDATE reservation SET status = 'CANCELLED' WHERE reader_id = ? AND status IN ('WAITING', 'READY')",
                 readerId);
         // O exemplar separado para este leitor passa a quem espera, como na reserva que expira.
-        released.forEach(reservationService::notificarProximoDaFila);
+        released.forEach(reservationService::chamarProximoDaFila);
     }
 
     /**

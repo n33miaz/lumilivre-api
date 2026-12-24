@@ -2,6 +2,7 @@ package br.com.lumilivre.api.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.AdditionalMatchers.not;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -182,8 +183,8 @@ class LoanRequestServiceTest {
     void solicitarEmprestimoRejectsSecondPendingRequestForTheSameBook() {
         when(readerRepository.findByRegistrationNumber("12345")).thenReturn(Optional.of(reader()));
         when(bookCopyRepository.findByCopyCode("T001")).thenReturn(Optional.of(bookCopy(BookCopyStatus.AVAILABLE)));
-        lenient().when(loanRequestRepository.findByReader_RegistrationNumberAndStatus(
-                "12345", LoanRequestStatus.PENDING)).thenReturn(List.of(loanRequest(LoanRequestStatus.PENDING)));
+        when(loanRequestRepository.existsByReader_RegistrationNumberAndStatusAndBookCopy_Book_Id(
+                "12345", LoanRequestStatus.PENDING, BOOK_ID)).thenReturn(true);
 
         assertThatThrownBy(() -> service.solicitarEmprestimo("12345", "T001"))
                 .isInstanceOf(BusinessRuleException.class)
@@ -197,8 +198,8 @@ class LoanRequestServiceTest {
         when(readerRepository.findByRegistrationNumber("12345")).thenReturn(Optional.of(reader()));
         when(bookCopyRepository.findFirstAvailable(BOOK_ID))
                 .thenReturn(Optional.of(bookCopy(BookCopyStatus.AVAILABLE)));
-        lenient().when(loanRequestRepository.findByReader_RegistrationNumberAndStatus(
-                "12345", LoanRequestStatus.PENDING)).thenReturn(List.of(loanRequest(LoanRequestStatus.PENDING)));
+        when(loanRequestRepository.existsByReader_RegistrationNumberAndStatusAndBookCopy_Book_Id(
+                "12345", LoanRequestStatus.PENDING, BOOK_ID)).thenReturn(true);
 
         assertThatThrownBy(() -> service.solicitarEmprestimoPorLivro("12345", BOOK_ID))
                 .isInstanceOf(BusinessRuleException.class)
@@ -209,12 +210,10 @@ class LoanRequestServiceTest {
 
     @Test
     void solicitarEmprestimoAllowsPendingRequestForAnotherBook() {
-        LoanRequest other = loanRequest(LoanRequestStatus.PENDING);
-        other.getBookCopy().getBook().setId(UUID.randomUUID());
         when(readerRepository.findByRegistrationNumber("12345")).thenReturn(Optional.of(reader()));
         when(bookCopyRepository.findByCopyCode("T001")).thenReturn(Optional.of(bookCopy(BookCopyStatus.AVAILABLE)));
-        lenient().when(loanRequestRepository.findByReader_RegistrationNumberAndStatus(
-                "12345", LoanRequestStatus.PENDING)).thenReturn(List.of(other));
+        lenient().when(loanRequestRepository.existsByReader_RegistrationNumberAndStatusAndBookCopy_Book_Id(
+                eq("12345"), eq(LoanRequestStatus.PENDING), not(eq(BOOK_ID)))).thenReturn(true);
 
         assertThat(service.solicitarEmprestimo("12345", "T001")).isEqualTo("request.created");
     }

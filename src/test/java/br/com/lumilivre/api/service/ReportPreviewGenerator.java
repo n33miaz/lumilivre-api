@@ -1,7 +1,6 @@
 package br.com.lumilivre.api.service;
 
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -15,11 +14,13 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.context.support.ReloadableResourceBundleMessageSource;
 
 import br.com.lumilivre.api.config.MessageResolver;
+import br.com.lumilivre.api.dto.common.IdCount;
 import br.com.lumilivre.api.dto.course.CourseStatisticsResponse;
 import br.com.lumilivre.api.enums.BookCopyStatus;
 import br.com.lumilivre.api.enums.LoanStatus;
@@ -100,13 +101,12 @@ class ReportPreviewGenerator {
     private void stubData() {
         lenient().when(loanRepository.findForReport(any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(sampleLoans());
-        lenient().when(loanRepository.countByReader_RegistrationNumberAndStatus(anyString(), any()))
-                .thenReturn(2L);
+        lenient().when(loanRepository.countByReaders(any())).thenAnswer(call -> totals(call.getArgument(0), 6L));
         lenient().when(readerRepository.findForReport(any(), any(), any(), any(), any(), any()))
                 .thenReturn(sampleReaders());
         lenient().when(bookRepository.findForReport(any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(sampleBooks());
-        lenient().when(bookCopyRepository.countByBook_Id(any())).thenReturn(3L);
+        lenient().when(bookCopyRepository.countByBooks(any())).thenAnswer(call -> totals(call.getArgument(0), 3L));
         lenient().when(bookCopyRepository.findForReport(any(), any(), any(), any()))
                 .thenReturn(sampleCopies());
         lenient().when(bookRepository.count()).thenReturn(128L);
@@ -142,6 +142,15 @@ class ReportPreviewGenerator {
                         copy("T-0077", "Vidas Secas"), 14),
                 loan("2f9b", LoanStatus.OVERDUE, reader("2025006", "Nikola Tesla", "Administração", null),
                         copy("T-0301", "O Cortiço"), 31));
+    }
+
+    private static List<IdCount> totals(UUID[] ids, long total) {
+        return Stream.of(ids).map(id -> {
+            IdCount row = mock(IdCount.class);
+            when(row.getId()).thenReturn(id);
+            when(row.getTotal()).thenReturn(total);
+            return row;
+        }).toList();
     }
 
     private List<Reader> sampleReaders() {
@@ -187,6 +196,7 @@ class ReportPreviewGenerator {
 
     private Reader reader(String reg, String name, String course, PenaltyCode penalty) {
         return Reader.builder()
+                .id(UUID.randomUUID())
                 .registrationNumber(reg)
                 .fullName(name)
                 .course(new Course(1, course, List.of()))

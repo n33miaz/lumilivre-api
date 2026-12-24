@@ -54,6 +54,7 @@ import br.com.lumilivre.api.repository.ReaderRepository;
 import br.com.lumilivre.api.repository.ReservationRepository;
 import br.com.lumilivre.api.service.DailyJobRunner;
 import br.com.lumilivre.api.service.OutboxPublisherService;
+import br.com.lumilivre.api.service.ReservationService;
 import br.com.lumilivre.api.service.infra.EmailService;
 import br.com.lumilivre.api.utils.MutableClock;
 
@@ -107,6 +108,9 @@ class DailyJobsPostgresTest {
 
     @Autowired
     private LoanRepository loanRepository;
+
+    @Autowired
+    private ReservationService reservationService;
 
     @Autowired
     private ReservationRepository reservationRepository;
@@ -220,6 +224,27 @@ class DailyJobsPostgresTest {
     }
 
     @Test
+    void theJobPassesOverAReaderWhoIsCancellingAndCallsTheNext() throws Exception {
+        Queue queue = queueWithExpiredPickup();
+
+        whileUncommitted(() -> cancel(queue.second()), runner::runDueJobs);
+
+        assertCopyWentToTheThirdReader(queue);
+        assertThat(recipients()).containsExactly(queue.third().getReader().getEmail());
+    }
+
+    @Test
+    void aReaderCalledByTheJobWhoCancelsLeavesTheCopyToTheNext() throws Exception {
+        Queue queue = queueWithExpiredPickup();
+
+        whileUncommitted(runner::runDueJobs, () -> cancel(queue.second()));
+
+        assertCopyWentToTheThirdReader(queue);
+        assertThat(recipients()).containsExactly(
+                queue.second().getReader().getEmail(), queue.third().getReader().getEmail());
+    }
+
+    @Test
     void aLoanDueTodayIsOverdueOnlyOnTheNextDay() {
         Reader reader = newReader(null);
         Loan loan = newLoan(reader, "2026-05-10T12:00:00Z");
@@ -323,24 +348,39 @@ class DailyJobsPostgresTest {
 
     /** A equipe altera a linha e so confirma depois que o job, que ja leu o estado antigo, espera por ela. */
     private void runJobsWhileStaffCommits(String change, UUID id) throws Exception {
+        whileUncommitted(() -> jdbc.update(change, id), runner::runDueJobs);
+    }
+
+    /** A primeira transacao so confirma quando a segunda ja espera por uma linha dela. */
+    private void whileUncommitted(Runnable first, Runnable second) throws Exception {
         ExecutorService pool = Executors.newSingleThreadExecutor();
         try {
-            Future<?> jobs = transaction.execute(status -> {
-                jdbc.update(change, id);
-                Future<?> running = pool.submit(runner::runDueJobs);
+            Future<?> waiting = transaction.execute(status -> {
+                first.run();
+                Future<?> running = pool.submit(second);
                 waitForBlockedStatement();
                 return running;
             });
-            jobs.get(30, TimeUnit.SECONDS);
+            waiting.get(30, TimeUnit.SECONDS);
         } finally {
             pool.shutdownNow();
         }
     }
 
+    private void cancel(Reservation reservation) {
+        reservationService.cancelarReserva(reservation.getId(), reservation.getReader().getRegistrationNumber());
+    }
+
+    private void assertCopyWentToTheThirdReader(Queue queue) {
+        assertThat(List.of(queue.first(), queue.second(), queue.third()))
+                .extracting(r -> reservationRepository.findById(r.getId()).orElseThrow().getStatus())
+                .containsExactly(ReservationStatus.EXPIRED, ReservationStatus.CANCELLED, ReservationStatus.READY);
+    }
+
     private void waitForBlockedStatement() {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
         while (jdbc.queryForObject("SELECT count(*) FROM pg_locks WHERE NOT granted", Long.class) == 0) {
-            assertThat(System.nanoTime()).as("the job never reached the locked row").isLessThan(deadline);
+            assertThat(System.nanoTime()).as("no statement ever waited for a locked row").isLessThan(deadline);
             LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(20));
         }
     }
@@ -400,6 +440,25 @@ class DailyJobsPostgresTest {
         reservation.setExpiresAt(OffsetDateTime.parse("2026-05-09T12:00:00Z"));
         return reservationRepository.save(reservation);
     }
+
+    /** Um exemplar livre: o prazo do primeiro venceu e outros dois leitores esperam. */
+    private Queue queueWithExpiredPickup() {
+        Reservation first = expiredReservation(newReader(null));
+        bookCopyRepository.save(BookCopy.builder()
+                .copyCode("T-" + shortId())
+                .book(first.getBook())
+                .shelfLocation("A-01")
+                .build());
+        return new Queue(first, waiting(first.getBook(), "second@lumilivre.test", 2),
+                waiting(first.getBook(), "third@lumilivre.test", 3));
+    }
+
+    private Reservation waiting(Book book, String email, int position) {
+        return reservationRepository.save(Reservation.builder()
+                .reader(newReader(email)).book(book).queuePosition(position).build());
+    }
+
+    private record Queue(Reservation first, Reservation second, Reservation third) {}
 
     private Book newBook() {
         return bookRepository.save(Book.builder()
