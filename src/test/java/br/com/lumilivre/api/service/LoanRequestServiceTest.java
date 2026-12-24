@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -21,6 +22,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.invocation.InvocationOnMock;
@@ -253,7 +255,7 @@ class LoanRequestServiceTest {
     @Test
     void processarSolicitacaoAceitaCreatesLoanUpdatesStatusAndPublishesOutbox() {
         LoanRequest request = loanRequest(LoanRequestStatus.PENDING);
-        when(loanRequestRepository.findById(REQUEST_ID)).thenReturn(Optional.of(request));
+        when(loanRequestRepository.findByIdForUpdate(REQUEST_ID)).thenReturn(Optional.of(request));
 
         var result = service.processarSolicitacao(REQUEST_ID, true);
 
@@ -279,7 +281,7 @@ class LoanRequestServiceTest {
     @Test
     void processarSolicitacaoRejeitadaUpdatesStatusWithoutCreatingLoan() {
         LoanRequest request = loanRequest(LoanRequestStatus.PENDING);
-        when(loanRequestRepository.findById(REQUEST_ID)).thenReturn(Optional.of(request));
+        when(loanRequestRepository.findByIdForUpdate(REQUEST_ID)).thenReturn(Optional.of(request));
 
         var result = service.processarSolicitacao(REQUEST_ID, false);
 
@@ -296,8 +298,21 @@ class LoanRequestServiceTest {
     }
 
     @Test
+    void processarSolicitacaoLocksTheReaderBeforeReadingTheRequest() {
+        LoanRequest request = loanRequest(LoanRequestStatus.PENDING);
+        when(loanRequestRepository.findByIdForUpdate(REQUEST_ID)).thenReturn(Optional.of(request));
+
+        service.processarSolicitacao(REQUEST_ID, false);
+
+        InOrder order = inOrder(loanRequestRepository);
+        order.verify(loanRequestRepository).lockReaderOf(REQUEST_ID);
+        order.verify(loanRequestRepository).findByIdForUpdate(REQUEST_ID);
+        order.verify(loanRequestRepository).save(request);
+    }
+
+    @Test
     void processarSolicitacaoReturnsBadRequestWhenRequestDoesNotExist() {
-        when(loanRequestRepository.findById(REQUEST_ID)).thenReturn(Optional.empty());
+        when(loanRequestRepository.findByIdForUpdate(REQUEST_ID)).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> service.processarSolicitacao(REQUEST_ID, true))
                 .isInstanceOf(ResourceNotFoundException.class)
@@ -311,7 +326,7 @@ class LoanRequestServiceTest {
     @Test
     void processarSolicitacaoRejectsAlreadyProcessedRequest() {
         LoanRequest request = loanRequest(LoanRequestStatus.ACCEPTED);
-        when(loanRequestRepository.findById(REQUEST_ID)).thenReturn(Optional.of(request));
+        when(loanRequestRepository.findByIdForUpdate(REQUEST_ID)).thenReturn(Optional.of(request));
 
         assertThatThrownBy(() -> service.processarSolicitacao(REQUEST_ID, false))
                 .isInstanceOf(RequestApprovalViolationException.class)
