@@ -7,6 +7,7 @@ import java.util.List;
 
 import java.util.Locale;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.context.i18n.LocaleContextHolder;
@@ -80,6 +81,7 @@ public class ReaderService {
     private final PostalCodeRouter postalCodeRouter;
     private final StorageProvider storageProvider;
     private final SettingsService settingsService;
+    private final int rankingMaxTop;
 
     private record RelatedEntities(Course course, StudyShift studyShift, AcademicModule academicModule) {
     }
@@ -88,7 +90,8 @@ public class ReaderService {
             AppUserRepository appUserRepository, StudyShiftRepository studyShiftRepository,
             AcademicModuleRepository academicModuleRepository, EmailService emailService,
             PasswordEncoder passwordEncoder, PostalCodeRouter postalCodeRouter, StorageProvider storageProvider,
-            SettingsService settingsService) {
+            SettingsService settingsService,
+            @Value("${lumilivre.readers.ranking-max-top:100}") int rankingMaxTop) {
         this.readerRepository = readerRepository;
         this.courseRepository = courseRepository;
         this.appUserRepository = appUserRepository;
@@ -99,6 +102,7 @@ public class ReaderService {
         this.postalCodeRouter = postalCodeRouter;
         this.storageProvider = storageProvider;
         this.settingsService = settingsService;
+        this.rankingMaxTop = rankingMaxTop;
     }
 
     public Page<ReaderListItem> listarParaAdminV2(String texto, Pageable pageable) {
@@ -245,6 +249,8 @@ public class ReaderService {
         reader.getAppUser().setPasswordHash(passwordEncoder.encode(reader.getRegistrationNumber()));
         // Reset volta para a matrícula → força troca no próximo login.
         reader.getAppUser().setMustChangePassword(true);
+        // O reset existe para recuperar a conta: nenhuma sessão aberta sobrevive a ele.
+        reader.getAppUser().revokeIssuedTokens();
         appUserRepository.save(reader.getAppUser());
     }
 
@@ -272,7 +278,8 @@ public class ReaderService {
     }
 
     public List<ReaderRankingItem> gerarRankingLeitoresV2(int top, Integer cursoId, Integer moduloId, Integer turnoId) {
-        return readerRepository.findRankingItems(cursoId, moduloId, turnoId, org.springframework.data.domain.PageRequest.of(0, top))
+        int size = Math.min(top, rankingMaxTop);
+        return readerRepository.findRankingItems(cursoId, moduloId, turnoId, org.springframework.data.domain.PageRequest.of(0, size))
                 .getContent();
     }
 

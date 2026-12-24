@@ -2,6 +2,7 @@ package br.com.lumilivre.api.controller;
 
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 import br.com.lumilivre.api.config.SwaggerTags;
 import br.com.lumilivre.api.dto.reader.ReaderPenaltySummaryResponse;
@@ -11,8 +12,10 @@ import br.com.lumilivre.api.dto.reader.ReaderResponse;
 import br.com.lumilivre.api.dto.reader.ReaderSummaryResponse;
 import br.com.lumilivre.api.mapper.ReaderMapper;
 import br.com.lumilivre.api.security.CanAccessReader;
+import br.com.lumilivre.api.security.CustomUserDetails;
 import br.com.lumilivre.api.service.ReaderService;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -21,6 +24,8 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.web.PageableDefault;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.GrantedAuthority;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -40,6 +45,8 @@ import org.springframework.http.MediaType;
 @RequiredArgsConstructor
 @Tag(name = SwaggerTags.READERS)
 public class ReaderController {
+
+    private static final Set<String> STAFF_AUTHORITIES = Set.of("ROLE_ADMIN", "ROLE_LIBRARIAN");
 
     private final ReaderService readerService;
     private final ReaderMapper mapper;
@@ -166,14 +173,29 @@ public class ReaderController {
             @RequestParam(required = false) Integer courseId,
             @RequestParam(required = false) Integer academicModuleId,
             @RequestParam(required = false) Integer studyShiftId,
+            @Parameter(hidden = true) Authentication authentication,
             Locale locale) {
+        // Só a equipe recebe as matrículas; qualquer outro papel cai na versão restrita.
+        boolean staff = authentication.getAuthorities().stream()
+                .map(GrantedAuthority::getAuthority)
+                .anyMatch(STAFF_AUTHORITIES::contains);
+        String ownRegistrationNumber = ownRegistrationNumber(authentication);
         List<ReaderRankingResponse> body = readerService
                 .gerarRankingLeitoresV2(top, courseId, academicModuleId, studyShiftId)
                 .stream()
-                .map(mapper::toRanking)
+                .map(item -> staff
+                        ? mapper.toRanking(item)
+                        : mapper.toRankingForReader(item, ownRegistrationNumber))
                 .toList();
         return ResponseEntity.ok()
                 .header("Content-Language", locale.toLanguageTag())
                 .body(body);
+    }
+
+    private static String ownRegistrationNumber(Authentication authentication) {
+        return authentication.getPrincipal() instanceof CustomUserDetails details
+                && details.getAppUser().getReader() != null
+                ? details.getAppUser().getReader().getRegistrationNumber()
+                : null;
     }
 }

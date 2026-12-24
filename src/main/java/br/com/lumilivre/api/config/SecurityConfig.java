@@ -260,6 +260,12 @@ public class SecurityConfig {
                                 "/api/books/recommendations/**")
                                 .hasAnyRole("ADMIN", "LIBRARIAN", "READER")
 
+                        // Foto do próprio leitor: o @CanAccessReader do método
+                        // restringe à matrícula de quem chama. Antes da regra
+                        // geral de /api/readers/**, que é de equipe.
+                        .requestMatchers(HttpMethod.POST, "/api/readers/{registrationNumber}/avatar")
+                                .hasAnyRole("ADMIN", "LIBRARIAN", "READER")
+
                         .requestMatchers(HttpMethod.PUT, "/api/loans/*/renew")
                                 .hasAnyRole("ADMIN", "LIBRARIAN", "READER")
 

@@ -54,6 +54,8 @@ import org.springframework.web.multipart.MultipartFile;
 @ExtendWith(MockitoExtension.class)
 class ReaderServiceTest {
 
+    private static final int RANKING_MAX_TOP = 100;
+
     @Mock
     private ReaderRepository readerRepository;
 
@@ -334,6 +336,28 @@ class ReaderServiceTest {
 
         verify(appUserRepository).save(appUserCaptor.capture());
         assertThat(appUserCaptor.getValue().getPasswordHash()).isEqualTo("encoded-registration");
+        assertThat(appUserCaptor.getValue().getMustChangePassword()).isTrue();
+        assertThat(appUserCaptor.getValue().getTokenVersion()).isEqualTo(1);
+    }
+
+    @Test
+    void rankingSizeIsCappedByTheConfiguredMaximum() {
+        when(readerRepository.findRankingItems(null, null, null, PageRequest.of(0, RANKING_MAX_TOP)))
+                .thenReturn(new PageImpl<>(List.of()));
+
+        assertThat(service().gerarRankingLeitoresV2(1_000_000, null, null, null)).isEmpty();
+
+        verify(readerRepository).findRankingItems(null, null, null, PageRequest.of(0, RANKING_MAX_TOP));
+    }
+
+    @Test
+    void rankingKeepsARequestedSizeBelowTheMaximum() {
+        when(readerRepository.findRankingItems(1, 2, 3, PageRequest.of(0, 10)))
+                .thenReturn(new PageImpl<>(List.of()));
+
+        assertThat(service().gerarRankingLeitoresV2(10, 1, 2, 3)).isEmpty();
+
+        verify(readerRepository).findRankingItems(1, 2, 3, PageRequest.of(0, 10));
     }
 
     @Test
@@ -380,7 +404,8 @@ class ReaderServiceTest {
                 passwordEncoder,
                 postalCodeRouter,
                 storageProvider,
-                settingsService);
+                settingsService,
+                RANKING_MAX_TOP);
     }
 
     private void stubRelatedEntities() {

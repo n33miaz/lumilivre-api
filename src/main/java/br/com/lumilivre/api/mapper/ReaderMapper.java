@@ -66,7 +66,15 @@ public class ReaderMapper {
                 .build();
     }
 
+    /** Linha do ranking como a equipe a vê, com a matrícula. */
     public ReaderRankingResponse toRanking(ReaderRankingItem item) {
-        return new ReaderRankingResponse(item.registrationNumber(), item.fullName(), item.loanCount());
+        return new ReaderRankingResponse(item.registrationNumber(), item.fullName(), item.loanCount(), null);
+    }
+
+    /** Linha do ranking como um leitor a vê: matrícula só na linha dele. */
+    public ReaderRankingResponse toRankingForReader(ReaderRankingItem item, String ownRegistrationNumber) {
+        boolean me = item.registrationNumber().equals(ownRegistrationNumber);
+        return new ReaderRankingResponse(
+                me ? item.registrationNumber() : null, item.fullName(), item.loanCount(), me);
     }
 }

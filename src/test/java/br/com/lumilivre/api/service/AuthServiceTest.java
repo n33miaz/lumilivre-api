@@ -104,6 +104,45 @@ class AuthServiceTest {
         assertThat(response.isInitialPasswordChange()).isTrue();
     }
 
+    /**
+     * Conta importada antes de a importação marcar a troca obrigatória: a flag
+     * está falsa no banco, mas a senha ainda é a matrícula. Precisa ser gravada,
+     * e não só devolvida, porque quem barra as rotas lê a flag da conta.
+     */
+    @Test
+    void loginMarksFirstAccessWhenTheReaderStillUsesTheRegistrationNumber() {
+        Reader leitor = new Reader();
+        leitor.setRegistrationNumber("12345");
+        AppUser usuario = usuario(Role.READER, leitor);
+        usuario.setMustChangePassword(false);
+        when(usuarioRepository.findByEmailOrRegistrationNumber("leitor@lumilivre.test", "leitor@lumilivre.test"))
+                .thenReturn(Optional.of(usuario));
+        when(passwordEncoder.matches("12345", "hash")).thenReturn(true);
+        when(jwtUtil.generateToken(any(UserDetails.class), anyInt())).thenReturn("jwt-token");
+
+        var response = service.login("leitor@lumilivre.test", "12345");
+
+        assertThat(response.isInitialPasswordChange()).isTrue();
+        assertThat(usuario.getMustChangePassword()).isTrue();
+        verify(usuarioRepository).save(usuario);
+    }
+
+    @Test
+    void loginLeavesAReaderWithAnOwnPasswordAlone() {
+        Reader leitor = new Reader();
+        leitor.setRegistrationNumber("12345");
+        AppUser usuario = usuario(Role.READER, leitor);
+        usuario.setMustChangePassword(false);
+        when(usuarioRepository.findByEmailOrRegistrationNumber("12345", "12345")).thenReturn(Optional.of(usuario));
+        when(passwordEncoder.matches("senha-propria", "hash")).thenReturn(true);
+        when(jwtUtil.generateToken(any(UserDetails.class), anyInt())).thenReturn("jwt-token");
+
+        var response = service.login("12345", "senha-propria");
+
+        assertThat(response.isInitialPasswordChange()).isFalse();
+        verify(usuarioRepository, never()).save(any());
+    }
+
     @Test
     void loginDeveFalharQuandoUsuarioNaoExiste() {
         when(usuarioRepository.findByEmailOrRegistrationNumber("ninguemm", "ninguemm")).thenReturn(Optional.empty());

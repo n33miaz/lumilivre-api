@@ -242,6 +242,7 @@ class ImportServiceTest {
         assertThat(reader.getAppUser()).isNotNull();
         assertThat(reader.getAppUser().getRole()).isEqualTo(Role.READER);
         assertThat(reader.getAppUser().getPasswordHash()).isEqualTo("encoded-registration");
+        assertThat(reader.getAppUser().getMustChangePassword()).isTrue();
         verify(appUserRepository).existsByEmail("ada@example.test");
     }
 

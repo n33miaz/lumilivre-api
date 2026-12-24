@@ -19,6 +19,7 @@ import br.com.lumilivre.api.config.MessageResolver;
 import br.com.lumilivre.api.domain.policy.PasswordPolicy;
 import br.com.lumilivre.api.dto.auth.LoginResponse;
 import br.com.lumilivre.api.dto.auth.ResetPasswordTokenRequest;
+import br.com.lumilivre.api.enums.Role;
 import br.com.lumilivre.api.exception.custom.BusinessRuleException;
 import br.com.lumilivre.api.exception.custom.ResourceNotFoundException;
 import br.com.lumilivre.api.model.AppUser;
@@ -102,11 +103,30 @@ public class AuthService {
 
         loginAttemptService.recordSuccess(username);
 
-        // A "primeira senha" agora vem de uma flag persistida, não de
-        // comparação de string (que quebrava se a nova senha coincidisse com a matrícula).
+        requirePasswordChangeIfStillInitial(appUser, password);
+
+        // A "primeira senha" vem da flag persistida, a mesma que o
+        // MustChangePasswordFilter lê a cada requisição.
         boolean isInitialPassword = Boolean.TRUE.equals(appUser.getMustChangePassword());
 
         return new AuthenticatedLogin(appUser, issueToken(appUser), isInitialPassword);
+    }
+
+    /**
+     * Leitor que ainda entra com a matrícula está no primeiro acesso, mesmo que a
+     * conta não tenha a flag (importada antes de a importação marcá-la). Grava em
+     * vez de só avisar o cliente, porque o bloqueio do servidor lê a conta. Não
+     * confunde com senha escolhida: a {@link PasswordPolicy} recusa a matrícula.
+     */
+    private void requirePasswordChangeIfStillInitial(AppUser appUser, String password) {
+        if (appUser.getRole() != Role.READER
+                || appUser.getReader() == null
+                || Boolean.TRUE.equals(appUser.getMustChangePassword())
+                || !password.equals(appUser.getReader().getRegistrationNumber())) {
+            return;
+        }
+        appUser.setMustChangePassword(true);
+        appUserRepository.save(appUser);
     }
 
     /**

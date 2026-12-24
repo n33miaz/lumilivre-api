@@ -157,6 +157,8 @@ public class ImportService {
                     usuario.setPasswordHash(passwordEncoder.encode(leitor.getRegistrationNumber()));
                     usuario.setRole(Role.READER);
                     usuario.setReader(leitor);
+                    // Senha inicial = matrícula, como no cadastro manual → força troca no primeiro acesso.
+                    usuario.setMustChangePassword(true);
                     leitor.setAppUser(usuario);
 
                     leitoresParaSalvar.add(leitor);
