@@ -3,12 +3,14 @@ package br.com.lumilivre.api.service;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.UUID;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.authentication.CredentialsExpiredException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.userdetails.UserDetails;
@@ -26,7 +28,9 @@ import br.com.lumilivre.api.exception.custom.BusinessRuleException;
 import br.com.lumilivre.api.exception.custom.ResourceNotFoundException;
 import br.com.lumilivre.api.model.AppUser;
 import br.com.lumilivre.api.repository.AppUserRepository;
+import br.com.lumilivre.api.repository.PasswordResetTokenRepository;
 import br.com.lumilivre.api.security.Auditable;
+import br.com.lumilivre.api.security.CustomUserDetails;
 import br.com.lumilivre.api.service.infra.EmailService;
 import jakarta.persistence.criteria.Predicate;
 import lombok.RequiredArgsConstructor;
@@ -38,6 +42,7 @@ public class AppUserService {
     private final EmailService emailService;
     private final PasswordEncoder passwordEncoder;
     private final AppUserRepository appUserRepository;
+    private final PasswordResetTokenRepository passwordResetTokenRepository;
     private final MessageResolver messages;
 
     public Page<AppUser> listForAdmin(Pageable pageable) {
@@ -132,7 +137,7 @@ public class AppUserService {
     }
 
     private AppUser updateUser(UUID id, String email, String rawPassword) {
-        AppUser appUser = appUserRepository.findById(id)
+        AppUser appUser = appUserRepository.findByIdForUpdate(id)
                 .orElseThrow(() -> ResourceNotFoundException.ofKey("user.not-found"));
 
         if (email == null || email.isBlank()) {
@@ -152,6 +157,8 @@ public class AppUserService {
             // E as sessões abertas com a senha antiga morrem: sem isso, resetar
             // a senha de uma conta suspeita não expulsava quem já estava dentro.
             appUser.revokeIssuedTokens();
+            // Um link de redefinição pedido antes também deixa de valer.
+            passwordResetTokenRepository.deleteByAppUserId(appUser.getId());
         }
 
         return appUserRepository.save(appUser);
@@ -172,7 +179,7 @@ public class AppUserService {
             throw BusinessRuleException.ofKey("user.status.nothing-to-change");
         }
 
-        AppUser appUser = appUserRepository.findById(id)
+        AppUser appUser = appUserRepository.findByIdForUpdate(id)
                 .orElseThrow(() -> ResourceNotFoundException.ofKey("user.not-found"));
 
         boolean newActive = request.getActive() != null
@@ -228,7 +235,7 @@ public class AppUserService {
     @Auditable(action = "USER_DELETED", targetParam = "#id")
     @Transactional
     public void excluir(UUID id) {
-        AppUser appUser = appUserRepository.findById(id)
+        AppUser appUser = appUserRepository.findByIdForUpdate(id)
                 .orElseThrow(() -> ResourceNotFoundException.ofKey("user.not-found"));
 
         // Excluir é a versão irreversível de desativar: as mesmas travas valem,
@@ -254,13 +261,21 @@ public class AppUserService {
         UserDetails userDetails = (UserDetails) SecurityContextHolder.getContext().getAuthentication().getPrincipal();
         String usernameLogado = userDetails.getUsername();
 
-        AppUser appUser = appUserRepository.findByEmailOrRegistrationNumber(usernameLogado, usernameLogado)
+        AppUser appUser = appUserRepository.findByLoginForUpdate(usernameLogado)
                 .orElseThrow(() -> ResourceNotFoundException.ofKey("user.logged-in-not-found"));
 
         if (appUser.getRole() == Role.READER
                 && (appUser.getReader() == null
                 || !appUser.getReader().getRegistrationNumber().equals(request.getRegistrationNumber()))) {
             throw new AccessDeniedException("user.change-password.forbidden");
+        }
+
+        // A sessão foi conferida no filtro, antes da trava. Se um reset ou bloqueio
+        // entrou nesse intervalo ela já acabou, mesmo que a senha informada bata
+        // com a nova (o reset volta para a matrícula, que pode ser a de antes).
+        if (userDetails instanceof CustomUserDetails details
+                && !Objects.equals(details.getAppUser().getTokenVersion(), appUser.getTokenVersion())) {
+            throw new CredentialsExpiredException("session ended before the password change");
         }
 
         if (!passwordEncoder.matches(request.getCurrentPassword(), appUser.getPasswordHash())) {
@@ -288,7 +303,7 @@ public class AppUserService {
         UserDetails userDetails = (UserDetails) SecurityContextHolder.getContext().getAuthentication().getPrincipal();
         String username = userDetails.getUsername();
 
-        AppUser appUser = appUserRepository.findByEmailOrRegistrationNumber(username, username)
+        AppUser appUser = appUserRepository.findByLoginForUpdate(username)
                 .orElseThrow(() -> ResourceNotFoundException.ofKey("user.logged-in-not-found"));
 
         appUser.setGuidedTourCompleted(true);
@@ -304,6 +319,7 @@ public class AppUserService {
     private static final java.util.Set<String> SUPPORTED_LOCALES =
             java.util.Set.of("pt-BR", "en-US", "es-ES", "zh-CN", "hi-IN");
 
+    @Transactional
     public void updateMyLocale(String locale) {
         if (locale == null || !SUPPORTED_LOCALES.contains(locale.trim())) {
             throw BusinessRuleException.ofKey("user.locale.unsupported");
@@ -311,7 +327,7 @@ public class AppUserService {
         UserDetails userDetails = (UserDetails) SecurityContextHolder.getContext().getAuthentication().getPrincipal();
         String username = userDetails.getUsername();
 
-        AppUser appUser = appUserRepository.findByEmailOrRegistrationNumber(username, username)
+        AppUser appUser = appUserRepository.findByLoginForUpdate(username)
                 .orElseThrow(() -> ResourceNotFoundException.ofKey("user.logged-in-not-found"));
 
         appUser.setPreferredLocale(locale.trim());

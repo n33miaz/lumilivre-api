@@ -259,6 +259,30 @@ class AuthRateLimitFilterTest {
         assertThat(blocked.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS.value());
     }
 
+    @Test
+    void theReaderPhotoHasItsOwnConfigurableCeiling() throws Exception {
+        RateLimitProperties properties = new RateLimitProperties();
+        properties.getAvatarWrite().setCapacity(2);
+        AuthRateLimitFilter filter = newFilter(properties);
+        FilterChain chain = org.mockito.Mockito.mock(FilterChain.class);
+        String photo = "/api/readers/2025001/avatar";
+
+        for (int i = 0; i < 2; i++) {
+            filter.doFilter(authRequest(photo, "198.51.100.40"), new MockHttpServletResponse(), chain);
+        }
+        MockHttpServletResponse blocked = new MockHttpServletResponse();
+        filter.doFilter(authRequest(photo, "198.51.100.40"), blocked, chain);
+        MockHttpServletResponse otherRoute = new MockHttpServletResponse();
+        filter.doFilter(authRequest("/api/readers", "198.51.100.40"), otherRoute, chain);
+
+        assertThat(blocked.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS.value());
+        assertThat(blocked.getHeader("Retry-After")).isEqualTo("60");
+        assertThat(otherRoute.getStatus()).isEqualTo(HttpStatus.OK.value());
+        verify(chain, times(3)).doFilter(
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any());
+    }
+
     private static MockHttpServletRequest interestRequest(String method, String remoteAddr) {
         String uri = "/api/books/00000000-0000-4000-8000-000000003086/interest";
         MockHttpServletRequest request = new MockHttpServletRequest(method, uri);

@@ -25,6 +25,7 @@ import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.web.servlet.MockMvc;
 
@@ -33,6 +34,7 @@ import br.com.lumilivre.api.enums.Role;
 import br.com.lumilivre.api.model.AppUser;
 import br.com.lumilivre.api.model.Reader;
 import br.com.lumilivre.api.repository.AppUserRepository;
+import br.com.lumilivre.api.repository.PasswordResetTokenRepository;
 import br.com.lumilivre.api.repository.ReaderRepository;
 import br.com.lumilivre.api.security.AuditLogWriter;
 import br.com.lumilivre.api.service.AccessLogService;
@@ -80,6 +82,9 @@ class ReaderAccountAccessTest {
 
     @MockBean
     private ReaderRepository readerRepository;
+
+    @MockBean
+    private PasswordResetTokenRepository passwordResetTokenRepository;
 
     @MockBean
     private SettingsService settingsService;
@@ -183,7 +188,20 @@ class ReaderAccountAccessTest {
     }
 
     @Test
+    void anAccountChangedByAnotherRequestAnswersConflict() throws Exception {
+        when(appUserRepository.findByRegistrationNumberForUpdate(OWN))
+                .thenThrow(new ObjectOptimisticLockingFailureException(AppUser.class, OWN));
+
+        mockMvc.perform(patch("/api/readers/{number}/reset-password", OWN)
+                        .header("Authorization", bearer(librarian)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("CONCURRENT_CHANGE"));
+    }
+
+    @Test
     void aReaderCanSendTheOwnPhoto() throws Exception {
+        when(readerRepository.existsByRegistrationNumber(OWN)).thenReturn(true);
+        when(readerRepository.findByRegistrationNumberForUpdate(OWN)).thenReturn(Optional.of(reader.getReader()));
         when(settingsService.isReaderCanEditAvatar()).thenReturn(true);
         when(storageProvider.upload(any(), any())).thenReturn("https://cdn.test/avatar.png");
 
@@ -212,6 +230,8 @@ class ReaderAccountAccessTest {
                 .passwordHash(passwordEncoder.encode(password))
                 .build();
         when(appUserRepository.findAliveByLogin(email)).thenReturn(Optional.of(account));
+        when(appUserRepository.findByRegistrationNumberForUpdate(OWN))
+                .thenAnswer(invocation -> Optional.of(reader));
         when(appUserRepository.findByEmailOrRegistrationNumber(OWN, OWN))
                 .thenAnswer(invocation -> Optional.of(reader));
         return account;

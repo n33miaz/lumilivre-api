@@ -10,6 +10,7 @@ import java.util.UUID;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -17,6 +18,7 @@ import br.com.lumilivre.api.dto.reader.ReaderListItem;
 import br.com.lumilivre.api.dto.reader.ReaderRankingItem;
 import br.com.lumilivre.api.enums.PenaltyCode;
 import br.com.lumilivre.api.model.Reader;
+import jakarta.persistence.LockModeType;
 
 public interface ReaderRepository extends JpaRepository<Reader, UUID> {
 
@@ -25,6 +27,10 @@ public interface ReaderRepository extends JpaRepository<Reader, UUID> {
     boolean existsByCpf(String cpf);
 
     Optional<Reader> findByRegistrationNumber(String registrationNumber);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT a FROM Reader a WHERE a.registrationNumber = :registrationNumber")
+    Optional<Reader> findByRegistrationNumberForUpdate(@Param("registrationNumber") String registrationNumber);
 
     Optional<Reader> findByCpf(String cpf);
 

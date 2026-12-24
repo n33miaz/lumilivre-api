@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -29,18 +31,21 @@ import br.com.lumilivre.api.model.StudyShift;
 import br.com.lumilivre.api.repository.AcademicModuleRepository;
 import br.com.lumilivre.api.repository.AppUserRepository;
 import br.com.lumilivre.api.repository.CourseRepository;
+import br.com.lumilivre.api.repository.PasswordResetTokenRepository;
 import br.com.lumilivre.api.repository.ReaderRepository;
 import br.com.lumilivre.api.repository.StudyShiftRepository;
 import br.com.lumilivre.api.service.infra.EmailService;
 import br.com.lumilivre.api.service.infra.postalcode.PostalAddress;
 import br.com.lumilivre.api.service.infra.postalcode.PostalCodeRouter;
 import br.com.lumilivre.api.service.infra.storage.StorageBucket;
+import br.com.lumilivre.api.service.infra.storage.StorageException;
 import br.com.lumilivre.api.service.infra.storage.StorageProvider;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.i18n.LocaleContextHolder;
@@ -49,6 +54,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.transaction.support.TransactionOperations;
 import org.springframework.web.multipart.MultipartFile;
 
 @ExtendWith(MockitoExtension.class)
@@ -85,6 +91,9 @@ class ReaderServiceTest {
 
     @Mock
     private SettingsService settingsService;
+
+    @Mock
+    private PasswordResetTokenRepository tokenRepository;
 
     @Mock
     private MultipartFile avatarFile;
@@ -322,14 +331,12 @@ class ReaderServiceTest {
 
     @Test
     void resetPasswordUsesRegistrationNumberForLinkedAppUser() {
-        Reader reader = existingReader();
         AppUser appUser = AppUser.builder()
                 .email("ada@example.test")
                 .passwordHash("old")
                 .role(Role.READER)
                 .build();
-        reader.setAppUser(appUser);
-        when(readerRepository.findByRegistrationNumber("2025001")).thenReturn(Optional.of(reader));
+        when(appUserRepository.findByRegistrationNumberForUpdate("2025001")).thenReturn(Optional.of(appUser));
         when(passwordEncoder.encode("2025001")).thenReturn("encoded-registration");
 
         service().resetarSenha("2025001");
@@ -362,7 +369,7 @@ class ReaderServiceTest {
 
     @Test
     void resetPasswordRejectsReaderWithoutLinkedAppUser() {
-        when(readerRepository.findByRegistrationNumber("2025001")).thenReturn(Optional.of(existingReader()));
+        when(readerRepository.existsByRegistrationNumber("2025001")).thenReturn(true);
 
         assertThatExceptionOfType(BusinessRuleException.class)
                 .isThrownBy(() -> service().resetarSenha("2025001"))
@@ -371,26 +378,61 @@ class ReaderServiceTest {
     }
 
     @Test
-    void uploadAvatarStoresReturnedUrl() {
+    void uploadAvatarStoresTheNewUrlAndThenRemovesTheReplacedPhoto() {
         Reader reader = existingReader();
-        when(readerRepository.findByRegistrationNumber("2025001")).thenReturn(Optional.of(reader));
-        when(storageProvider.upload(avatarFile, StorageBucket.AVATARS)).thenReturn("https://cdn.test/avatar.jpg");
+        reader.setAvatarUrl("https://cdn.test/old.jpg");
+        stubUpload(reader);
 
         service().uploadFoto("2025001", avatarFile);
 
-        verify(readerRepository).save(readerCaptor.capture());
+        InOrder order = inOrder(readerRepository, storageProvider);
+        order.verify(readerRepository).save(readerCaptor.capture());
+        order.verify(storageProvider).delete("https://cdn.test/old.jpg", StorageBucket.AVATARS);
         assertThat(readerCaptor.getValue().getAvatarUrl()).isEqualTo("https://cdn.test/avatar.jpg");
     }
 
     @Test
+    void aReplacedPhotoThatCannotBeRemovedDoesNotFailTheUpload() {
+        Reader reader = existingReader();
+        reader.setAvatarUrl("https://cdn.test/old.jpg");
+        stubUpload(reader);
+        doThrow(new StorageException("storage down"))
+                .when(storageProvider).delete("https://cdn.test/old.jpg", StorageBucket.AVATARS);
+
+        service().uploadFoto("2025001", avatarFile);
+
+        assertThat(reader.getAvatarUrl()).isEqualTo("https://cdn.test/avatar.jpg");
+    }
+
+    @Test
+    void aPhotoWhoseAddressCannotBeSavedIsRemoved() {
+        Reader reader = existingReader();
+        reader.setAvatarUrl("https://cdn.test/old.jpg");
+        stubUpload(reader);
+        when(readerRepository.save(reader)).thenThrow(new IllegalStateException("database down"));
+
+        assertThatExceptionOfType(IllegalStateException.class)
+                .isThrownBy(() -> service().uploadFoto("2025001", avatarFile));
+
+        verify(storageProvider).delete("https://cdn.test/avatar.jpg", StorageBucket.AVATARS);
+        verify(storageProvider, never()).delete("https://cdn.test/old.jpg", StorageBucket.AVATARS);
+    }
+
+    @Test
     void uploadAvatarWrapsStorageFailure() {
-        when(readerRepository.findByRegistrationNumber("2025001")).thenReturn(Optional.of(existingReader()));
+        when(readerRepository.existsByRegistrationNumber("2025001")).thenReturn(true);
         when(storageProvider.upload(avatarFile, StorageBucket.AVATARS)).thenThrow(new RuntimeException("storage down"));
 
         assertThatExceptionOfType(BusinessRuleException.class)
                 .isThrownBy(() -> service().uploadFoto("2025001", avatarFile))
                 .satisfies(error -> assertThat(error.getMessageKey()).isEqualTo("reader.avatar.upload-failed"));
         verify(readerRepository, never()).save(any());
+    }
+
+    private void stubUpload(Reader reader) {
+        when(readerRepository.existsByRegistrationNumber("2025001")).thenReturn(true);
+        when(readerRepository.findByRegistrationNumberForUpdate("2025001")).thenReturn(Optional.of(reader));
+        when(storageProvider.upload(avatarFile, StorageBucket.AVATARS)).thenReturn("https://cdn.test/avatar.jpg");
     }
 
     private ReaderService service() {
@@ -405,6 +447,8 @@ class ReaderServiceTest {
                 postalCodeRouter,
                 storageProvider,
                 settingsService,
+                tokenRepository,
+                TransactionOperations.withoutTransaction(),
                 RANKING_MAX_TOP);
     }
 

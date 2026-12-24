@@ -13,6 +13,7 @@ import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
@@ -222,6 +223,27 @@ public class GlobalExceptionHandler {
         return errorResponse(HttpStatus.UNAUTHORIZED,
             messages.resolve("error.unauthorized.title", locale),
             messages.resolve("error.unauthorized.message", locale), locale, request);
+    }
+
+    /**
+     * A conta mudou entre a leitura e a escrita: nada foi gravado, e repetir o
+     * pedido parte do estado atual. O {@code code} permite ao cliente oferecer a
+     * nova tentativa sem depender do texto.
+     */
+    @ExceptionHandler(OptimisticLockingFailureException.class)
+    public ResponseEntity<ErrorResponse> handleConcurrentChange(
+            OptimisticLockingFailureException ex, Locale locale, WebRequest request) {
+        ErrorResponse body = ErrorResponse.builder()
+            .status(HttpStatus.CONFLICT.value())
+            .error(messages.resolve("error.business-rule.title", locale))
+            .message(messages.resolve("error.invalid-request.message", locale))
+            .path(extractPath(request))
+            .correlationId(MDC.get("correlationId"))
+            .code("CONCURRENT_CHANGE")
+            .build();
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+            .header("Content-Language", locale.toLanguageTag())
+            .body(body);
     }
 
     @ExceptionHandler(AccessDeniedException.class)

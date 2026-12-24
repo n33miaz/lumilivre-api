@@ -273,7 +273,7 @@ class AuthServiceTest {
     void logoutDeveIncrementarAGeracaoDeTokens() {
         AppUser usuario = usuario(Role.ADMIN, null);
         usuario.setTokenVersion(7);
-        when(usuarioRepository.findAliveByLogin("admin@lumilivre.test")).thenReturn(Optional.of(usuario));
+        when(usuarioRepository.findByLoginForUpdate("admin@lumilivre.test")).thenReturn(Optional.of(usuario));
 
         String email = service.logout("admin@lumilivre.test");
 
@@ -284,7 +284,7 @@ class AuthServiceTest {
 
     @Test
     void logoutDeveFalharQuandoContaNaoExisteMais() {
-        when(usuarioRepository.findAliveByLogin("fantasma")).thenReturn(Optional.empty());
+        when(usuarioRepository.findByLoginForUpdate("fantasma")).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> service.logout("fantasma"))
                 .isInstanceOf(ResourceNotFoundException.class);
@@ -310,6 +310,7 @@ class AuthServiceTest {
     @Test
     void mudarSenhaComTokenDeveRecusarSenhaFraca() {
         PasswordResetToken tokenReset = tokenReset(OffsetDateTime.now().plusMinutes(5));
+        when(usuarioRepository.findByResetTokenForUpdate("token-123")).thenReturn(Optional.of(tokenReset.getAppUser()));
         when(tokenRepository.findByToken("token-123")).thenReturn(Optional.of(tokenReset));
 
         assertThatThrownBy(() -> service.resetPasswordWithToken(
@@ -325,6 +326,7 @@ class AuthServiceTest {
     void mudarSenhaComTokenDeveRevogarTokensJaEmitidos() {
         PasswordResetToken tokenReset = tokenReset(OffsetDateTime.now().plusMinutes(5));
         tokenReset.getAppUser().setTokenVersion(7);
+        when(usuarioRepository.findByResetTokenForUpdate("token-123")).thenReturn(Optional.of(tokenReset.getAppUser()));
         when(tokenRepository.findByToken("token-123")).thenReturn(Optional.of(tokenReset));
         when(passwordEncoder.encode("nova-senha")).thenReturn("novo-hash");
 
@@ -406,6 +408,7 @@ class AuthServiceTest {
     @Test
     void mudarSenhaComTokenDeveAtualizarSenhaEInvalidarToken() {
         PasswordResetToken tokenReset = tokenReset(OffsetDateTime.now().plusMinutes(5));
+        when(usuarioRepository.findByResetTokenForUpdate("token-123")).thenReturn(Optional.of(tokenReset.getAppUser()));
         when(tokenRepository.findByToken("token-123")).thenReturn(Optional.of(tokenReset));
         when(passwordEncoder.encode("nova-senha")).thenReturn("novo-hash");
 
@@ -419,6 +422,7 @@ class AuthServiceTest {
     @Test
     void mudarSenhaComTokenDeveBloquearTokenExpirado() {
         PasswordResetToken tokenReset = tokenReset(OffsetDateTime.now().minusMinutes(1));
+        when(usuarioRepository.findByResetTokenForUpdate("token-123")).thenReturn(Optional.of(tokenReset.getAppUser()));
         when(tokenRepository.findByToken("token-123")).thenReturn(Optional.of(tokenReset));
 
         assertThatThrownBy(() -> service.resetPasswordWithToken(new ResetPasswordTokenRequest("token-123", "nova-senha")))

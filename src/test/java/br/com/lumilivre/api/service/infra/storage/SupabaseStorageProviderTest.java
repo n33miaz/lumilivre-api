@@ -3,16 +3,28 @@ package br.com.lumilivre.api.service.infra.storage;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.multipart.MultipartFile;
@@ -23,13 +35,17 @@ class SupabaseStorageProviderTest {
     private static final byte[] PNG_BYTES = {
             (byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x00 };
 
+    private static final String OWN_NAME = "0b8f7f5e-6f0b-4c43-9b55-3f1a2f0c9d11_photo.png";
+    private static final String OWN_FILE =
+            "http://supabase.test/storage/v1/object/public/avatars/avatars/" + OWN_NAME;
+
     private HttpClient httpClient;
     private SupabaseStorageProvider provider;
 
     @BeforeEach
     void setUp() {
         httpClient = mock(HttpClient.class);
-        provider = new SupabaseStorageProvider();
+        provider = new SupabaseStorageProvider(Duration.ofSeconds(1), Duration.ofMillis(300));
         ReflectionTestUtils.setField(provider, "supabaseUrl", "http://supabase.test");
         ReflectionTestUtils.setField(provider, "supabaseKey", "service-role-key");
         ReflectionTestUtils.setField(provider, "bucketCapas", "covers");
@@ -123,8 +139,8 @@ class SupabaseStorageProviderTest {
     @Test
     void uploadWrapsIoExceptionAsStorageException() throws Exception {
         MockMultipartFile cover = new MockMultipartFile("file", "capa.png", "image/png", PNG_BYTES);
-        when(httpClient.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
-                .thenThrow(new java.io.IOException("connection reset"));
+        when(httpClient.sendAsync(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+                .thenReturn(CompletableFuture.failedFuture(new java.io.IOException("connection reset")));
 
         assertThatThrownBy(() -> provider.upload(cover, StorageBucket.COVERS))
                 .isInstanceOf(StorageException.class)
@@ -142,12 +158,84 @@ class SupabaseStorageProviderTest {
                 .hasMessageContaining("temporarily unavailable");
     }
 
+    /** A resposta começa e o corpo nunca termina: o prazo tem de valer mesmo assim. */
+    @Test
+    @Timeout(20)
+    void uploadGivesUpWhenTheStorageStopsAnswering() throws Exception {
+        SupabaseStorageProvider real = new SupabaseStorageProvider(Duration.ofSeconds(1), Duration.ofMillis(300));
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            ReflectionTestUtils.setField(real, "supabaseUrl", "http://127.0.0.1:" + server.getLocalPort());
+            ReflectionTestUtils.setField(real, "supabaseKey", "service-role-key");
+            ReflectionTestUtils.setField(real, "bucketAvatars", "avatars");
+            CompletableFuture<Socket> connection = CompletableFuture.supplyAsync(() -> {
+                try {
+                    Socket socket = server.accept();
+                    socket.getOutputStream().write(
+                            "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc".getBytes(StandardCharsets.US_ASCII));
+                    socket.getOutputStream().flush();
+                    return socket;
+                } catch (java.io.IOException e) {
+                    throw new java.io.UncheckedIOException(e);
+                }
+            });
+
+            assertThatThrownBy(() -> real.upload(
+                    new MockMultipartFile("file", "photo.png", "image/png", PNG_BYTES), StorageBucket.AVATARS))
+                    .isInstanceOf(StorageException.class)
+                    .hasMessageContaining("did not answer");
+            connection.join().close();
+        }
+    }
+
+    @Test
+    void deleteRemovesAFileCreatedByUpload() throws Exception {
+        stubResponse(200, "");
+        String url = provider.upload(
+                new MockMultipartFile("file", "minha foto.png", "image/png", PNG_BYTES), StorageBucket.AVATARS);
+        httpClientAnswersAgain();
+
+        provider.delete(url, StorageBucket.AVATARS);
+
+        ArgumentCaptor<HttpRequest> request = ArgumentCaptor.forClass(HttpRequest.class);
+        verify(httpClient).sendAsync(request.capture(), any(HttpResponse.BodyHandler.class));
+        assertThat(request.getValue().method()).isEqualTo("DELETE");
+        assertThat(request.getValue().uri().toString()).isEqualTo(url.replace("/object/public/", "/object/"));
+    }
+
+    @Test
+    void deleteReportsAFailure() throws Exception {
+        stubResponse(500, "internal error");
+
+        assertThatThrownBy(() -> provider.delete(OWN_FILE, StorageBucket.AVATARS))
+                .isInstanceOf(StorageException.class)
+                .hasMessageContaining("500");
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {
+            "https://i.pravatar.cc/150?img=3",
+            "http://supabase.test/storage/v1/object/public/avatars/avatars/logo.png",
+            "http://supabase.test/storage/v1/object/public/avatars/avatars/../covers/" + OWN_NAME,
+            "http://supabase.test/storage/v1/object/public/covers/covers/" + OWN_NAME,
+            "http://other.test/storage/v1/object/public/avatars/avatars/" + OWN_NAME})
+    void deleteIgnoresFilesThisServiceDidNotCreate(String url) {
+        provider.delete(url, StorageBucket.AVATARS);
+
+        verifyNoInteractions(httpClient);
+    }
+
+    private void httpClientAnswersAgain() throws Exception {
+        org.mockito.Mockito.reset(httpClient);
+        stubResponse(200, "");
+    }
+
+    @SuppressWarnings("unchecked")
     private void stubResponse(int statusCode, String body) throws Exception {
-        @SuppressWarnings("unchecked")
         HttpResponse<String> response = mock(HttpResponse.class);
         when(response.statusCode()).thenReturn(statusCode);
         when(response.body()).thenReturn(body);
-        when(httpClient.send(any(HttpRequest.class), eq(HttpResponse.BodyHandlers.ofString())))
-                .thenReturn(response);
+        when(httpClient.sendAsync(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+                .thenReturn(CompletableFuture.completedFuture(response));
     }
 }

@@ -25,6 +25,7 @@ import br.com.lumilivre.api.exception.custom.ResourceNotFoundException;
 import br.com.lumilivre.api.model.AppUser;
 import br.com.lumilivre.api.model.Reader;
 import br.com.lumilivre.api.repository.AppUserRepository;
+import br.com.lumilivre.api.repository.PasswordResetTokenRepository;
 import br.com.lumilivre.api.service.infra.EmailService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -55,6 +56,9 @@ class AppUserServiceTest {
 
     @Mock
     private AppUserRepository appUserRepository;
+
+    @Mock
+    private PasswordResetTokenRepository tokenRepository;
 
     @Mock
     private MessageResolver messages;
@@ -157,7 +161,7 @@ class AppUserServiceTest {
                 .email("new@example.test")
                 .password("new-pass")
                 .build();
-        when(appUserRepository.findById(id)).thenReturn(Optional.of(existing));
+        when(appUserRepository.findByIdForUpdate(id)).thenReturn(Optional.of(existing));
         when(passwordEncoder.encode("new-pass")).thenReturn("new-hash");
         when(appUserRepository.save(any(AppUser.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
@@ -171,7 +175,7 @@ class AppUserServiceTest {
     @Test
     void updateUserRejectsMissingUser() {
         UUID id = UUID.randomUUID();
-        when(appUserRepository.findById(id)).thenReturn(Optional.empty());
+        when(appUserRepository.findByIdForUpdate(id)).thenReturn(Optional.empty());
 
         assertThatExceptionOfType(ResourceNotFoundException.class)
                 .isThrownBy(() -> service().updateUser(id, UserRequest.builder()
@@ -189,7 +193,7 @@ class AppUserServiceTest {
                 .role(Role.ADMIN)
                 .build();
         setLoggedUser("admin@example.test");
-        when(appUserRepository.findByEmailOrRegistrationNumber("admin@example.test", "admin@example.test"))
+        when(appUserRepository.findByLoginForUpdate("admin@example.test"))
                 .thenReturn(Optional.of(loggedUser));
         when(passwordEncoder.matches("old-pass", "old-hash")).thenReturn(true);
         when(passwordEncoder.encode("new-pass")).thenReturn("new-hash");
@@ -208,7 +212,7 @@ class AppUserServiceTest {
                 .role(Role.ADMIN)
                 .build();
         setLoggedUser("admin@example.test");
-        when(appUserRepository.findByEmailOrRegistrationNumber("admin@example.test", "admin@example.test"))
+        when(appUserRepository.findByLoginForUpdate("admin@example.test"))
                 .thenReturn(Optional.of(loggedUser));
         when(passwordEncoder.matches("wrong-pass", "old-hash")).thenReturn(false);
 
@@ -227,7 +231,7 @@ class AppUserServiceTest {
                 .role(Role.ADMIN)
                 .build();
         setLoggedUser("admin@example.test");
-        when(appUserRepository.findByEmailOrRegistrationNumber("admin@example.test", "admin@example.test"))
+        when(appUserRepository.findByLoginForUpdate("admin@example.test"))
                 .thenReturn(Optional.of(loggedUser));
         when(passwordEncoder.matches("old-pass", "old-hash")).thenReturn(true);
 
@@ -251,7 +255,7 @@ class AppUserServiceTest {
                 .reader(reader)
                 .build();
         setLoggedUser("2024001");
-        when(appUserRepository.findByEmailOrRegistrationNumber("2024001", "2024001"))
+        when(appUserRepository.findByLoginForUpdate("2024001"))
                 .thenReturn(Optional.of(loggedUser));
         when(passwordEncoder.matches("2024001", "old-hash")).thenReturn(true);
 
@@ -272,7 +276,7 @@ class AppUserServiceTest {
                 .tokenVersion(3)
                 .build();
         setLoggedUser("admin@example.test");
-        when(appUserRepository.findByEmailOrRegistrationNumber("admin@example.test", "admin@example.test"))
+        when(appUserRepository.findByLoginForUpdate("admin@example.test"))
                 .thenReturn(Optional.of(loggedUser));
         when(passwordEncoder.matches("old-pass", "old-hash")).thenReturn(true);
         when(passwordEncoder.encode("chuva-de-papel-77")).thenReturn("new-hash");
@@ -294,7 +298,7 @@ class AppUserServiceTest {
                 .tokenVersion(3)
                 .build();
         setLoggedUser("admin@example.test");
-        when(appUserRepository.findById(id)).thenReturn(Optional.of(target));
+        when(appUserRepository.findByIdForUpdate(id)).thenReturn(Optional.of(target));
         when(appUserRepository.save(any(AppUser.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         AppUser result = service().setStatus(id, UserStatusRequest.builder().active(false).build());
@@ -314,7 +318,7 @@ class AppUserServiceTest {
                 .tokenVersion(3)
                 .build();
         setLoggedUser("admin@example.test");
-        when(appUserRepository.findById(id)).thenReturn(Optional.of(target));
+        when(appUserRepository.findByIdForUpdate(id)).thenReturn(Optional.of(target));
         when(appUserRepository.save(any(AppUser.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         AppUser result = service().setStatus(id, UserStatusRequest.builder().locked(true).build());
@@ -335,7 +339,7 @@ class AppUserServiceTest {
                 .tokenVersion(3)
                 .build();
         setLoggedUser("admin@example.test");
-        when(appUserRepository.findById(id)).thenReturn(Optional.of(target));
+        when(appUserRepository.findByIdForUpdate(id)).thenReturn(Optional.of(target));
         when(appUserRepository.save(any(AppUser.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         AppUser result = service().setStatus(id, UserStatusRequest.builder().active(true).build());
@@ -353,7 +357,7 @@ class AppUserServiceTest {
                 .role(Role.ADMIN)
                 .build();
         setLoggedUser("admin@example.test");
-        when(appUserRepository.findById(id)).thenReturn(Optional.of(target));
+        when(appUserRepository.findByIdForUpdate(id)).thenReturn(Optional.of(target));
 
         assertThatExceptionOfType(BusinessRuleException.class)
                 .isThrownBy(() -> service().setStatus(id, UserStatusRequest.builder().active(false).build()))
@@ -371,7 +375,7 @@ class AppUserServiceTest {
                 .role(Role.ADMIN)
                 .build();
         setLoggedUser("other-admin@example.test");
-        when(appUserRepository.findById(id)).thenReturn(Optional.of(target));
+        when(appUserRepository.findByIdForUpdate(id)).thenReturn(Optional.of(target));
         when(appUserRepository.countUsableAdmins()).thenReturn(1L);
 
         assertThatExceptionOfType(BusinessRuleException.class)
@@ -391,7 +395,7 @@ class AppUserServiceTest {
                 .tokenVersion(3)
                 .build();
         setLoggedUser("other-admin@example.test");
-        when(appUserRepository.findById(id)).thenReturn(Optional.of(target));
+        when(appUserRepository.findByIdForUpdate(id)).thenReturn(Optional.of(target));
         when(appUserRepository.countUsableAdmins()).thenReturn(2L);
         when(appUserRepository.save(any(AppUser.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
@@ -406,7 +410,7 @@ class AppUserServiceTest {
                 .isThrownBy(() -> service().setStatus(UUID.randomUUID(), new UserStatusRequest()))
                 .satisfies(error -> assertThat(error.getMessageKey())
                         .isEqualTo("user.status.nothing-to-change"));
-        verify(appUserRepository, never()).findById(any());
+        verify(appUserRepository, never()).findByIdForUpdate(any());
     }
 
     @Test
@@ -418,7 +422,7 @@ class AppUserServiceTest {
                 .role(Role.ADMIN)
                 .build();
         setLoggedUser("admin@example.test");
-        when(appUserRepository.findById(id)).thenReturn(Optional.of(target));
+        when(appUserRepository.findByIdForUpdate(id)).thenReturn(Optional.of(target));
 
         assertThatExceptionOfType(BusinessRuleException.class)
                 .isThrownBy(() -> service().excluir(id))
@@ -436,7 +440,7 @@ class AppUserServiceTest {
                 .role(Role.ADMIN)
                 .build();
         setLoggedUser("other-admin@example.test");
-        when(appUserRepository.findById(id)).thenReturn(Optional.of(target));
+        when(appUserRepository.findByIdForUpdate(id)).thenReturn(Optional.of(target));
         when(appUserRepository.countUsableAdmins()).thenReturn(1L);
 
         assertThatExceptionOfType(BusinessRuleException.class)
@@ -455,7 +459,7 @@ class AppUserServiceTest {
                 .role(Role.LIBRARIAN)
                 .build();
         setLoggedUser("admin@example.test");
-        when(appUserRepository.findById(id)).thenReturn(Optional.of(target));
+        when(appUserRepository.findByIdForUpdate(id)).thenReturn(Optional.of(target));
 
         service().excluir(id);
 
@@ -465,7 +469,7 @@ class AppUserServiceTest {
     @Test
     void setStatusRejectsMissingUser() {
         UUID id = UUID.randomUUID();
-        when(appUserRepository.findById(id)).thenReturn(Optional.empty());
+        when(appUserRepository.findByIdForUpdate(id)).thenReturn(Optional.empty());
 
         assertThatExceptionOfType(ResourceNotFoundException.class)
                 .isThrownBy(() -> service().setStatus(id, UserStatusRequest.builder().active(false).build()))
@@ -482,7 +486,7 @@ class AppUserServiceTest {
                 .role(Role.ADMIN)
                 .tokenVersion(3)
                 .build();
-        when(appUserRepository.findById(id)).thenReturn(Optional.of(existing));
+        when(appUserRepository.findByIdForUpdate(id)).thenReturn(Optional.of(existing));
         when(passwordEncoder.encode("new-pass")).thenReturn("new-hash");
         when(appUserRepository.save(any(AppUser.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
@@ -496,7 +500,7 @@ class AppUserServiceTest {
     }
 
     private AppUserService service() {
-        return new AppUserService(emailService, passwordEncoder, appUserRepository, messages);
+        return new AppUserService(emailService, passwordEncoder, appUserRepository, tokenRepository, messages);
     }
 
     @Test
@@ -507,7 +511,7 @@ class AppUserServiceTest {
                 .preferredLocale("pt-BR")
                 .build();
         setLoggedUser("admin@example.test");
-        when(appUserRepository.findByEmailOrRegistrationNumber("admin@example.test", "admin@example.test"))
+        when(appUserRepository.findByLoginForUpdate("admin@example.test"))
                 .thenReturn(Optional.of(loggedUser));
 
         service().updateMyLocale("hi-IN");

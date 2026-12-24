@@ -231,14 +231,16 @@ public class AuthService {
 
     @Transactional
     public void resetPasswordWithToken(ResetPasswordTokenRequest request) {
+        // A conta é travada antes de o link ser lido: um reset da equipe que tenha
+        // terminado nesse meio-tempo já o apagou.
+        AppUser appUser = appUserRepository.findByResetTokenForUpdate(request.getToken())
+                .orElseThrow(() -> BusinessRuleException.ofKey("auth.password-reset.error.token-invalid"));
         PasswordResetToken passwordResetToken = passwordResetTokenRepository.findByToken(request.getToken())
                 .orElseThrow(() -> BusinessRuleException.ofKey("auth.password-reset.error.token-invalid"));
 
         if (passwordResetToken.isExpired()) {
             throw BusinessRuleException.ofKey("auth.password-reset.error.token-invalid");
         }
-
-        AppUser appUser = passwordResetToken.getAppUser();
 
         PasswordPolicy.validate(
                 request.getNewPassword(),
@@ -265,7 +267,8 @@ public class AuthService {
      */
     @Transactional
     public String logout(String username) {
-        AppUser appUser = appUserRepository.findAliveByLogin(username)
+        AppUser appUser = appUserRepository.findByLoginForUpdate(username)
+                .filter(account -> account.getDeletedAt() == null)
                 .orElseThrow(() -> ResourceNotFoundException.ofKey("user.logged-in-not-found"));
 
         appUser.revokeIssuedTokens();
