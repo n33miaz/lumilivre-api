@@ -1,6 +1,7 @@
 package br.com.lumilivre.api.dto.user;
 
 import br.com.lumilivre.api.enums.Role;
+import br.com.lumilivre.api.utils.TextUtils;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import lombok.AllArgsConstructor;
@@ -24,4 +25,9 @@ public class UserRequest {
 
     private String readerRegistrationNumber;
     private Role role;
+
+    /** Sem os espaços das pontas antes da conferência do formato; só espaços é não informado. */
+    public void setEmail(String email) {
+        this.email = TextUtils.blankToNull(email);
+    }
 }
