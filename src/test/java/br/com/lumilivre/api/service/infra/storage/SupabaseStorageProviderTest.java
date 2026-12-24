@@ -31,7 +31,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.util.ReflectionTestUtils;
-import org.springframework.web.multipart.MultipartFile;
+
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 
 class SupabaseStorageProviderTest {
 
@@ -47,7 +48,8 @@ class SupabaseStorageProviderTest {
     @BeforeEach
     void setUp() {
         httpClient = mock(HttpClient.class);
-        provider = new SupabaseStorageProvider(Duration.ofSeconds(1), Duration.ofMillis(300));
+        provider = new SupabaseStorageProvider(Duration.ofSeconds(1), Duration.ofMillis(300),
+                CircuitBreakerRegistry.ofDefaults());
         ReflectionTestUtils.setField(provider, "supabaseUrl", "http://supabase.test");
         ReflectionTestUtils.setField(provider, "supabaseKey", "service-role-key");
         ReflectionTestUtils.setField(provider, "bucketCapas", "covers");
@@ -119,8 +121,8 @@ class SupabaseStorageProviderTest {
 
         assertThatThrownBy(() -> provider.upload(cover, StorageBucket.COVERS))
                 .isInstanceOf(StorageException.class)
-                .hasMessageContaining("500")
-                .hasMessageContaining("internal error");
+                .hasMessageContaining("temporarily unavailable")
+                .cause().hasMessageContaining("500").hasMessageContaining("internal error");
     }
 
     @Test
@@ -171,25 +173,15 @@ class SupabaseStorageProviderTest {
 
         assertThatThrownBy(() -> provider.upload(cover, StorageBucket.COVERS))
                 .isInstanceOf(StorageException.class)
-                .hasMessageContaining("connection reset");
-    }
-
-    @Test
-    void fallbackTranslatesCircuitOpenToStorageException() {
-        Throwable cause = new RuntimeException("circuit open");
-        MultipartFile file = new MockMultipartFile("file", "x.png", "image/png", "x".getBytes());
-
-        assertThatThrownBy(() -> ReflectionTestUtils.invokeMethod(
-                provider, "uploadFallback", file, StorageBucket.COVERS, cause))
-                .isInstanceOf(StorageException.class)
-                .hasMessageContaining("temporarily unavailable");
+                .cause().hasMessageContaining("connection reset");
     }
 
     /** A resposta começa e o corpo nunca termina: o prazo tem de valer mesmo assim. */
     @Test
     @Timeout(20)
     void uploadGivesUpWhenTheStorageStopsAnswering() throws Exception {
-        SupabaseStorageProvider real = new SupabaseStorageProvider(Duration.ofSeconds(1), Duration.ofMillis(300));
+        SupabaseStorageProvider real = new SupabaseStorageProvider(Duration.ofSeconds(1), Duration.ofMillis(300),
+                CircuitBreakerRegistry.ofDefaults());
         try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             ReflectionTestUtils.setField(real, "supabaseUrl", "http://127.0.0.1:" + server.getLocalPort());
             ReflectionTestUtils.setField(real, "supabaseKey", "service-role-key");
@@ -209,7 +201,7 @@ class SupabaseStorageProviderTest {
             assertThatThrownBy(() -> real.upload(
                     new MockMultipartFile("file", "photo.png", "image/png", PNG_BYTES), StorageBucket.AVATARS))
                     .isInstanceOf(StorageException.class)
-                    .hasMessageContaining("did not answer");
+                    .cause().hasMessageContaining("did not answer");
             connection.join().close();
         }
     }

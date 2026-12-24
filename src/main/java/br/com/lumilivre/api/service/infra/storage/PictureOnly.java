@@ -6,17 +6,20 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
 /**
- * Deixa num arquivo de imagem só o que faz parte da imagem: saem posição,
- * aparelho, data, textos e miniaturas. Os dados da imagem são copiados como
- * vieram, sem codificar de novo, então não há perda de qualidade.
+ * Copia de um arquivo de imagem só os blocos que decodificam a imagem ou mudam
+ * como ela aparece; qualquer outro, conhecido ou não, fica de fora. Os dados da
+ * imagem vão como vieram, sem codificar de novo, então não há perda de qualidade.
  *
- * <p>JPEG, PNG e WEBP são reconhecidos pelos primeiros bytes; outro tipo segue
- * intacto. Uma estrutura que não dá para seguir até o fim da imagem é recusada.
+ * <p>JPEG, PNG, WEBP e GIF são reconhecidos pelos primeiros bytes; outro tipo
+ * segue intacto. Uma estrutura que não dá para seguir até o fim da imagem é recusada.
  */
 final class PictureOnly {
 
-    private static final int EXIF_FLAG = 0x08;
-    private static final int XMP_FLAG = 0x04;
+    private static final int ICC_FLAG = 0x20;
+    private static final int ALPHA_FLAG = 0x10;
+    private static final int ANIMATION_FLAG = 0x02;
+    /** Não é uma flag do formato: fica fora do byte delas. */
+    private static final int IMAGE_SEEN = 0x100;
     private static final int ORIENTATION_TAG = 0x0112;
     private static final int TYPE_SHORT = 3;
 
@@ -44,15 +47,14 @@ final class PictureOnly {
         if (matches(bytes, 0, "RIFF") && matches(bytes, 8, "WEBP")) {
             return new PictureOnly(bytes).webp();
         }
+        if (matches(bytes, 0, "GIF87a") || matches(bytes, 0, "GIF89a")) {
+            return new PictureOnly(bytes).gif();
+        }
         return bytes;
     }
 
-    static StorageException invalidImage() {
-        return new StorageException(
-                "Only raster image files (PNG, JPEG, WEBP, GIF) are allowed. SVG is not accepted.");
-    }
-
     private byte[] jpeg() {
+        boolean frameSeen = false;
         boolean scanSeen = false;
         boolean exifSeen = false;
         copy(2);
@@ -75,12 +77,19 @@ final class PictureOnly {
                 exifSeen = true;
                 writeOrientation(orientation(read + 10, size - 10));
                 read += size;
-            } else if (keepsSegment(marker, read + 4)) {
+            } else if (marker == 0xE0 && matches(in, read + 4, "JFIF\0")) {
+                // Os dois últimos campos são o tamanho da miniatura, que fica de fora.
+                copyFields(size, 12, 14);
+            } else if (marker == 0xEE && matches(in, read + 4, "Adobe")) {
+                copyFields(size, 12, 12);
+            } else if (decodes(marker) || marker == 0xE2 && matches(in, read + 4, "ICC_PROFILE\0")) {
                 copy(size);
             } else {
                 read += size;
             }
+            frameSeen |= isFrame(marker);
             if (marker == 0xDA) {
+                require(frameSeen);
                 scanSeen = true;
                 copyScan();
             }
@@ -98,12 +107,29 @@ final class PictureOnly {
         return in[read + 1] & 0xFF;
     }
 
-    private boolean keepsSegment(int marker, int payload) {
-        return switch (marker) {
-            case 0xE2 -> matches(in, payload, "ICC_PROFILE\0");
-            case 0xEE -> matches(in, payload, "Adobe");
-            default -> marker != 0xFE && (marker < 0xE1 || marker > 0xEF);
-        };
+    /** Quadro, tabelas (DHT, DAC, DQT), início e altura da leitura, intervalo e hierarquia. */
+    private static boolean decodes(int marker) {
+        return isFrame(marker) || marker == 0xC4 || marker == 0xCC || marker >= 0xDA && marker <= 0xDF;
+    }
+
+    /** SOF0 a SOF15; no meio deles ficam as tabelas C4 e CC e o C8, reservado. */
+    private static boolean isFrame(int marker) {
+        return marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC;
+    }
+
+    /**
+     * Grava o segmento com {@code total} bytes: os primeiros {@code copied} como
+     * vieram e o resto em zero. Um segmento mais curto que isso é inválido e sai.
+     */
+    private void copyFields(int size, int copied, int total) {
+        int next = read + size;
+        if (size >= total + 4) {
+            ByteBuffer.wrap(in, read, 2).get(out, written, 2);
+            ByteBuffer.wrap(out).putShort(written + 2, (short) (total + 2));
+            System.arraycopy(in, read + 4, out, written + 4, copied);
+            written += total + 4;
+        }
+        read = next;
     }
 
     /** Dados comprimidos: vão até um marcador que não seja FF00 (byte 0xFF) nem RST0 a RST7. */
@@ -177,8 +203,14 @@ final class PictureOnly {
             require(length >= 0 && length <= in.length - read - 12);
             String type = typeAt(read + 4);
             switch (type) {
-                case "eXIf", "tEXt", "zTXt", "iTXt", "tIME" -> read += length + 12;
-                default -> copy(length + 12);
+                case "IHDR", "PLTE", "IDAT", "IEND",
+                        "tRNS", "gAMA", "cHRM", "sRGB", "iCCP", "cICP", "sBIT", "bKGD", "pHYs",
+                        "acTL", "fcTL", "fdAT" -> copy(length + 12);
+                default -> {
+                    // A inicial maiúscula marca um bloco sem o qual a imagem não abre.
+                    require(Character.isLowerCase(type.charAt(0)));
+                    read += length + 12;
+                }
             }
             dataSeen |= "IDAT".equals(type);
             if ("IEND".equals(type)) {
@@ -189,34 +221,121 @@ final class PictureOnly {
     }
 
     private byte[] webp() {
-        ByteBuffer source = ByteBuffer.wrap(in).order(ByteOrder.LITTLE_ENDIAN);
-        int riffSize = source.getInt(4);
+        int riffSize = littleEndian(in).getInt(4);
         require(riffSize >= 4 && riffSize <= in.length - 8);
-        int end = riffSize + 8;
-        boolean dataSeen = false;
         copy(12);
+        int present = webpChunks(riffSize + 8, false);
+        require((present & IMAGE_SEEN) != 0);
+        if (matches(out, 12, "VP8X")) {
+            out[20] &= (byte) present;
+        }
+        littleEndian(out).putInt(4, written - 8);
+        return result();
+    }
+
+    /**
+     * Copia os blocos até {@code end}: os do arquivo ou os de um quadro da animação.
+     * Devolve as flags do VP8X que correspondem ao que foi copiado, e IMAGE_SEEN.
+     */
+    private int webpChunks(int end, boolean inFrame) {
+        int present = 0;
         while (read < end) {
             require(end - read >= 8);
-            int length = source.getInt(read + 4);
+            int length = littleEndian(in).getInt(read + 4);
             require(length >= 0 && length <= end - read - 8);
             int size = 8 + length + (length & 1);
             require(size <= end - read);
             String type = typeAt(read);
-            switch (type) {
-                case "EXIF", "XMP " -> read += size;
-                case "VP8X" -> {
-                    require(length >= 10);
-                    int flags = written + 8;
-                    copy(size);
-                    out[flags] &= ~(EXIF_FLAG | XMP_FLAG);
+            if (type.equals("VP8 ") || type.equals("VP8L") || type.equals("ALPH")) {
+                present |= type.equals("ALPH") ? ALPHA_FLAG : IMAGE_SEEN;
+                // No VP8L, o bit depois da largura e da altura diz se há transparência.
+                if (type.equals("VP8L") && length >= 5 && (in[read + 12] & 0x10) != 0) {
+                    present |= ALPHA_FLAG;
                 }
-                default -> copy(size);
+                copy(size);
+            } else if (type.equals("ANMF") && !inFrame) {
+                require(length >= 16);
+                int frame = written;
+                int next = read + size;
+                copy(24);
+                present |= webpChunks(next, true);
+                littleEndian(out).putInt(frame + 4, written - frame - 8);
+            } else if (type.equals("VP8X") && !inFrame) {
+                require(length == 10 && read == 12);
+                copy(size);
+            } else if ((type.equals("ICCP") || type.equals("ANIM")) && !inFrame) {
+                present |= type.equals("ICCP") ? ICC_FLAG : ANIMATION_FLAG;
+                copy(size);
+            } else {
+                read += size;
             }
-            dataSeen |= "VP8 ".equals(type) || "VP8L".equals(type) || "ANMF".equals(type);
         }
-        require(dataSeen);
-        ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN).putInt(4, written - 8);
-        return result();
+        return present;
+    }
+
+    private byte[] gif() {
+        boolean imageSeen = false;
+        requireAvailable(13);
+        copyWithColours(13, in[10]);
+        while (true) {
+            requireAvailable(1);
+            switch (in[read]) {
+                case 0x3B -> {
+                    require(imageSeen);
+                    copy(1);
+                    return result();
+                }
+                case 0x2C -> {
+                    requireAvailable(10);
+                    copyWithColours(10, in[read + 9]);
+                    requireAvailable(1);
+                    int start = read++;
+                    skipSubBlocks();
+                    int end = read;
+                    read = start;
+                    copy(end - start);
+                    imageSeen = true;
+                }
+                case 0x21 -> gifExtension();
+                default -> require(false);
+            }
+        }
+    }
+
+    /** Fica o tempo e a transparência do quadro (F9) e o número de repetições (FF); outra extensão sai. */
+    private void gifExtension() {
+        int start = read;
+        read += 2;
+        skipSubBlocks();
+        int next = read;
+        read = start;
+        if (matches(in, start, "!\u00F9\4")) {
+            copy(7);
+            out[written++] = 0;
+        } else if (matches(in, start, "!\u00FF\u000BNETSCAPE2.0\3\1")
+                || matches(in, start, "!\u00FF\u000BANIMEXTS1.0\3\1")) {
+            copy(18);
+            out[written++] = 0;
+        }
+        read = next;
+    }
+
+    /** Cada sub-bloco começa pelo seu tamanho, e um de tamanho zero encerra a sequência. */
+    private void skipSubBlocks() {
+        int length;
+        do {
+            requireAvailable(1);
+            length = in[read] & 0xFF;
+            requireAvailable(length + 1);
+            read += length + 1;
+        } while (length != 0);
+    }
+
+    /** Um cabeçalho e a tabela de cores que as flags dele anunciam. */
+    private void copyWithColours(int header, byte flags) {
+        int size = header + ((flags & 0x80) == 0 ? 0 : 3 << (flags & 7) + 1);
+        requireAvailable(size);
+        copy(size);
     }
 
     private void copy(int count) {
@@ -229,6 +348,10 @@ final class PictureOnly {
         return written == out.length ? out : Arrays.copyOf(out, written);
     }
 
+    private static ByteBuffer littleEndian(byte[] bytes) {
+        return ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+    }
+
     private String typeAt(int position) {
         return new String(in, position, 4, StandardCharsets.ISO_8859_1);
     }
@@ -239,7 +362,7 @@ final class PictureOnly {
 
     private static void require(boolean condition) {
         if (!condition) {
-            throw invalidImage();
+            throw new StorageException("The image is damaged or incomplete.");
         }
     }
 

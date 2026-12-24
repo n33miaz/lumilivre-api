@@ -13,6 +13,7 @@ import java.util.Base64;
 import java.util.zip.CRC32;
 
 import javax.imageio.ImageIO;
+import javax.imageio.ImageReader;
 
 /** Imagens pequenas montadas em memória, com os blocos que cada teste pedir. */
 final class TestPictures {
@@ -92,6 +93,66 @@ final class TestPictures {
     static byte[] webpChunk(String type, byte[] data) {
         return ByteBuffer.allocate(8 + data.length + (data.length & 1)).order(ByteOrder.LITTLE_ENDIAN)
                 .put(ascii(type)).putInt(data.length).put(data).array();
+    }
+
+    /** Blocos logo antes do primeiro quadro, depois do cabeçalho e da tabela de cores. */
+    static byte[] gifWith(byte[]... blocks) {
+        byte[] gif = image("gif");
+        return insert(gif, gifHeader(gif), blocks);
+    }
+
+    /** Extensão com um sub-bloco para cada parte. */
+    static byte[] gifBlock(int label, byte[]... parts) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(0x21);
+        out.write(label);
+        for (byte[] part : parts) {
+            out.write(part.length);
+            out.writeBytes(part);
+        }
+        out.write(0);
+        return out.toByteArray();
+    }
+
+    /** Três quadros com tempos próprios e repetição sem fim, com os blocos dados antes de cada quadro. */
+    static byte[] animatedGif(byte[]... blocks) {
+        byte[] gif = image("gif");
+        int header = gifHeader(gif);
+        int start = header;
+        while (gif[start] == 0x21) {
+            start += 2;
+            while (gif[start] != 0) {
+                start += (gif[start] & 0xFF) + 1;
+            }
+            start++;
+        }
+        byte[] picture = Arrays.copyOfRange(gif, start, gif.length - 1);
+        byte[] animation = join(Arrays.copyOf(gif, header),
+                gifBlock(0xFF, ascii("NETSCAPE2.0"), new byte[] { 1, 0, 0 }));
+        for (int i = 0; i < 3; i++) {
+            animation = join(animation, join(blocks),
+                    gifBlock(0xF9, new byte[] { 4, (byte) (10 * (i + 1)), 0, 0 }), picture);
+        }
+        return join(animation, new byte[] { 0x3B });
+    }
+
+    static int[][] frames(byte[] gif) throws IOException {
+        ImageReader reader = ImageIO.getImageReadersByFormatName("gif").next();
+        try (var stream = ImageIO.createImageInputStream(new ByteArrayInputStream(gif))) {
+            reader.setInput(stream);
+            int[][] frames = new int[reader.getNumImages(true)][];
+            for (int i = 0; i < frames.length; i++) {
+                BufferedImage frame = reader.read(i);
+                frames[i] = frame.getRGB(0, 0, frame.getWidth(), frame.getHeight(), null, 0, frame.getWidth());
+            }
+            return frames;
+        } finally {
+            reader.dispose();
+        }
+    }
+
+    private static int gifHeader(byte[] gif) {
+        return 13 + ((gif[10] & 0x80) == 0 ? 0 : 3 << (gif[10] & 7) + 1);
     }
 
     static byte[] ascii(String text) {

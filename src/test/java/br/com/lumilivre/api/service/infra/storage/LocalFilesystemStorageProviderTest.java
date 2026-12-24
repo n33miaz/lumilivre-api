@@ -30,7 +30,7 @@ class LocalFilesystemStorageProviderTest {
     @Test
     void uploadWritesFileToBucketFolderAndReturnsPublicUrl() throws Exception {
         MockMultipartFile file = new MockMultipartFile(
-                "file", "capa.png", "image/png", "fake-bytes".getBytes());
+                "file", "capa.png", "image/png", TestPictures.image("png"));
 
         String url = provider.upload(file, StorageBucket.COVERS);
 
@@ -82,10 +82,28 @@ class LocalFilesystemStorageProviderTest {
                 .hasMessageContaining("empty");
     }
 
+    /** A mesma conferência do provider remoto. */
+    @Test
+    void uploadRejectsATypeThatIsNotAccepted() throws Exception {
+        assertThatThrownBy(() -> provider.upload(
+                new MockMultipartFile("file", "logo.png", "image/png", "<svg/>".getBytes()), StorageBucket.COVERS))
+                .isInstanceOf(StorageException.class)
+                .hasMessage("Only raster image files (PNG, JPEG, WEBP, GIF) are allowed. SVG is not accepted.");
+        assertThatThrownBy(() -> provider.upload(
+                new MockMultipartFile("file", "tcc.pdf", "application/pdf", TestPictures.image("png")),
+                StorageBucket.THESES))
+                .isInstanceOf(StorageException.class)
+                .hasMessage("Only PDF files are allowed for documents.");
+
+        try (var files = Files.walk(tempDir)) {
+            assertThat(files.filter(Files::isRegularFile)).isEmpty();
+        }
+    }
+
     @Test
     void uploadSanitizesObjectName() throws Exception {
         MockMultipartFile file = new MockMultipartFile(
-                "file", "arquivo com espaço & símbolos.pdf", "application/pdf", "x".getBytes());
+                "file", "arquivo com espaço & símbolos.pdf", "application/pdf", "%PDF-1.7".getBytes());
 
         String url = provider.upload(file, StorageBucket.THESES);
 
@@ -97,7 +115,7 @@ class LocalFilesystemStorageProviderTest {
     @Test
     void deleteRemovesOnlyFilesCreatedByUpload() throws Exception {
         String url = provider.upload(new MockMultipartFile(
-                "file", "photo.png", "image/png", "x".getBytes()), StorageBucket.AVATARS);
+                "file", "photo.png", "image/png", TestPictures.image("png")), StorageBucket.AVATARS);
         Path other = Files.writeString(tempDir.resolve("avatars").resolve("logo.png"), "x");
 
         provider.delete("http://localhost:8080/storage/avatars/logo.png", StorageBucket.AVATARS);

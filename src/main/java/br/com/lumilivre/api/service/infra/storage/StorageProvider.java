@@ -25,7 +25,8 @@ public interface StorageProvider {
      * Faz upload do {@code file} para o {@code bucket} indicado e devolve a URL
      * pública/acessível pelo client. A geração da URL é responsabilidade do
      * provider — consumidores nunca devem montar URLs concatenando strings.
-     * Numa capa ou foto, o que se grava é só a imagem ({@link PictureOnly}).
+     * O arquivo passa antes por {@link StorableFile}: um recusado não chega ao
+     * storage, e numa capa ou foto o que se grava é só a imagem ({@link PictureOnly}).
      *
      * @throws StorageException quando o upload falha ou o conteúdo é inválido.
      */
