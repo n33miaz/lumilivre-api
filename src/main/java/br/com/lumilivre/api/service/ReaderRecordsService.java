@@ -291,7 +291,12 @@ public class ReaderRecordsService {
         return null;
     }
 
-    @Scheduled(cron = "0 30 4 * * *")
+    /**
+     * Na subida e a cada intervalo, como os jobs do dia: o servidor dorme sem
+     * tráfego. Fica fora do {@link DailyJobRunner} para cada lote ter o próprio
+     * commit; rodar de novo no mesmo dia não encontra nada para apagar.
+     */
+    @Scheduled(fixedDelayString = "${app.jobs.interval:1h}")
     public void removeExpiredLogs() {
         removeExpiredLogs(OffsetDateTime.now());
     }
@@ -310,7 +315,9 @@ public class ReaderRecordsService {
         OffsetDateTime firstKept = now.atZoneSameInstant(PenaltyPolicy.LIBRARY_ZONE).toLocalDate()
                 .minusDays(logRetentionDays).atStartOfDay(PenaltyPolicy.LIBRARY_ZONE).toOffsetDateTime();
         int removed = removeBefore("access_log", firstKept) + removeBefore("audit_log", firstKept);
-        log.info("Log retention: {} row(s) older than {} day(s) removed.", removed, logRetentionDays);
+        if (removed > 0) {
+            log.info("Log retention: {} row(s) older than {} day(s) removed.", removed, logRetentionDays);
+        }
         return removed;
     }
 

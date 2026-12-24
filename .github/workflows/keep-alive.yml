@@ -1,6 +1,6 @@
 name: Keep alive (banco)
 
-# Objetivo ÚNICO: impedir que o projeto do Supabase (free) pause por
+# Objetivo: impedir que o projeto do Supabase (free) pause por
 # inatividade — ele pausa após ~7 dias sem nenhuma consulta. Qualquer query
 # (leitura conta) zera esse relógio.
 #
@@ -9,6 +9,9 @@ name: Keep alive (banco)
 # horas/mês do free tier — justamente o que suspende o serviço. Duas batidas
 # por dia deixam a API dormir quase o tempo todo (gasta pouquíssimas horas) e
 # ainda sobra folga enorme sobre a janela de 7 dias do Supabase.
+#
+# A mesma batida acorda os jobs diários da API: eles rodam na subida, uma vez
+# por dia, qualquer que seja a hora em que o GitHub dispare este workflow.
 #
 # Bate num endpoint público que lê o banco (/api/app-version): acorda a API só
 # o suficiente para uma consulta e ela volta a dormir. Não custa nada.
@@ -38,6 +41,6 @@ jobs:
             if [ "$code" = "200" ]; then exit 0; fi
             sleep 45
           done
-          echo "API não respondeu 200 (cold start longo ou serviço suspenso)."
-          # Não falha o job: a próxima janela cobre; a de 7 dias é folgada.
-          exit 0
+          # Falha o job para o GitHub avisar o dono do repositório.
+          echo "::error::API não respondeu 200 (cold start longo ou serviço suspenso)."
+          exit 1

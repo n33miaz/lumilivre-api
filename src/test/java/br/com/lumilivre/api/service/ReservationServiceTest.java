@@ -175,13 +175,28 @@ class ReservationServiceTest {
 
         when(reservationRepository.findByStatusAndExpiresAtBefore(eq(ReservationStatus.READY), any()))
                 .thenReturn(List.of(expired));
+        when(reservationRepository.expireIfReady(eq(RESERVATION_ID), any())).thenReturn(1);
+        Reservation next = reservation("67890", ReservationStatus.WAITING);
         when(reservationRepository.findFirstByBook_IdAndStatusOrderByQueuePositionAsc(BOOK_ID, ReservationStatus.WAITING))
-                .thenReturn(Optional.empty());
+                .thenReturn(Optional.of(next));
 
         service.expirarReservasVencidas();
 
-        assertThat(expired.getStatus()).isEqualTo(ReservationStatus.EXPIRED);
-        verify(reservationRepository).save(expired);
+        assertThat(next.getStatus()).isEqualTo(ReservationStatus.READY);
+        verify(reservationRepository, never()).save(expired);
+    }
+
+    @Test
+    void aReservationThatIsNoLongerReadyIsLeftAloneAndCallsNobody() {
+        Reservation cancelled = reservation("12345", ReservationStatus.READY);
+        when(reservationRepository.findByStatusAndExpiresAtBefore(eq(ReservationStatus.READY), any()))
+                .thenReturn(List.of(cancelled));
+        lenient().when(reservationRepository.expireIfReady(eq(RESERVATION_ID), any())).thenReturn(0);
+
+        service.expirarReservasVencidas();
+
+        verify(reservationRepository, never()).save(any());
+        verify(reservationRepository, never()).findFirstByBook_IdAndStatusOrderByQueuePositionAsc(any(), any());
     }
 
     private static Reservation reservation(String registrationNumber, ReservationStatus status) {

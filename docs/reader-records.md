@@ -54,9 +54,10 @@ já está gravado, como um valor único repetido, respondem `409` com `DATA_CONF
 |----------|---------|-----|
 | `LUMILIVRE_LOG_RETENTION_DAYS` | vazio | Dias de guarda de `access_log` e `audit_log` |
 
-Vazio, nada é removido: o prazo é decisão da instituição. Com um número, um job diário
-(04:30, no fuso do servidor) apaga as linhas mais antigas em lotes de mil. O dia do
+Vazio, nada é removido: o prazo é decisão da instituição. Com um número, a
+limpeza roda na subida e a cada `LUMILIVRE_JOBS_INTERVAL` (uma hora por padrão) e apaga
+as linhas mais antigas em lotes de mil. O dia do
 limite fica inteiro, no fuso da biblioteca: com 30 dias, em 30/06 ficam as linhas a
 partir de 31/05. Valor menor que 1 impede a subida.
 
-O job depende de `LUMILIVRE_SCHEDULING_ENABLED` e de o servidor estar ativo no horário.
+A limpeza depende de `LUMILIVRE_SCHEDULING_ENABLED`.
