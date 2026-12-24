@@ -196,6 +196,19 @@ class LoanServiceTest {
     }
 
     @Test
+    void cadastrarLendsToAReaderWithARecordWithoutEndDate() {
+        Reader reader = reader();
+        reader.setPenaltyCode(PenaltyCode.RECORD);
+        when(readerRepository.findByRegistrationNumber("12345")).thenReturn(Optional.of(reader));
+        when(bookCopyRepository.findByCopyCode("T001")).thenReturn(Optional.of(bookCopy(BookCopyStatus.AVAILABLE)));
+        when(bookCopyRepository.borrowIfAvailable(COPY_ID)).thenReturn(1);
+        when(loanRepository.save(any(Loan.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        assertThat(service.cadastrar(request()).getStatus()).isEqualTo(LoanStatus.ACTIVE);
+        assertThat(reader.getPenaltyCode()).isEqualTo(PenaltyCode.RECORD);
+    }
+
+    @Test
     void cadastrarClearsExpiredPenaltyBeforeValidatingNewLoan() {
         Reader reader = reader();
         reader.setPenaltyCode(PenaltyCode.WARNING);

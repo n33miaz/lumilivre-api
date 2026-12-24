@@ -55,8 +55,8 @@ class FlywayMigrationTest {
                 .isTrue();
 
         assertThat(result.migrationsExecuted)
-                .as("Must apply the whole baseline (V1..V11)")
-                .isGreaterThanOrEqualTo(11);
+                .as("Must apply the whole baseline (V1..V12)")
+                .isGreaterThanOrEqualTo(12);
 
         assertThat(result.warnings)
                 .as("No warnings expected on a fresh database")
@@ -90,7 +90,7 @@ class FlywayMigrationTest {
         Flyway upToPrevious = Flyway.configure()
                 .dataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())
                 .locations("classpath:db/migration")
-                .target(MigrationVersion.fromVersion("10"))
+                .target(MigrationVersion.fromVersion("11"))
                 .cleanDisabled(false)
                 .load();
 

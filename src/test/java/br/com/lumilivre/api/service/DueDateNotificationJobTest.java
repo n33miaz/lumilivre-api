@@ -1,13 +1,19 @@
 package br.com.lumilivre.api.service;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
 
 import br.com.lumilivre.api.config.MessageResolver;
 import br.com.lumilivre.api.enums.LoanStatus;
@@ -15,79 +21,117 @@ import br.com.lumilivre.api.model.AppUser;
 import br.com.lumilivre.api.model.Book;
 import br.com.lumilivre.api.model.BookCopy;
 import br.com.lumilivre.api.model.Loan;
+import br.com.lumilivre.api.model.OutboxEvent.EventType;
 import br.com.lumilivre.api.model.Reader;
 import br.com.lumilivre.api.repository.LoanRepository;
-import br.com.lumilivre.api.service.infra.EmailService;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 @ExtendWith(MockitoExtension.class)
 class DueDateNotificationJobTest {
 
+    private static final Locale PT_BR = Locale.forLanguageTag("pt-BR");
+    private static final Locale EN_US = Locale.forLanguageTag("en-US");
+    private static final LocalDate TODAY = LocalDate.of(2026, 5, 10);
+
     @Mock
     private LoanRepository loanRepository;
 
     @Mock
-    private EmailService emailService;
+    private OutboxPublisherService outboxPublisher;
 
     @Mock
     private MessageResolver messages;
 
-    @InjectMocks
     private DueDateNotificationJob job;
 
-    @Test
-    void enviarLembretesSendsThreeDayReminderWithReaderPreferredLocale() {
-        Loan dueInThreeDays = loan(LoanStatus.ACTIVE, OffsetDateTime.now().plusDays(3), "en-US");
-        when(loanRepository.findByStatusAndDueAtGreaterThanEqual(eq(LoanStatus.ACTIVE), any(OffsetDateTime.class)))
-                .thenReturn(List.of(dueInThreeDays))
-                .thenReturn(List.of())
-                .thenReturn(List.of());
-        when(loanRepository.findByStatus(LoanStatus.OVERDUE)).thenReturn(List.of());
+    @BeforeEach
+    void setUp() {
+        job = new DueDateNotificationJob(loanRepository, outboxPublisher, messages);
+        lenient().when(messages.resolve(anyString(), any(Locale.class)))
+                .thenAnswer(call -> call.getArgument(0));
+        lenient().when(messages.resolve(anyString(), any(Locale.class), any()))
+                .thenAnswer(call -> call.getArgument(0) + "=" + call.getArgument(2));
+    }
 
-        job.enviarLembretes();
+    @ParameterizedTest
+    @CsvSource({
+            // o dia e o de Sao Paulo: 02:59Z ainda e a vespera la
+            "2026-05-14T02:59:00Z, ACTIVE, 3days",
+            "2026-05-12T02:59:00Z, ACTIVE, 1day",
+            "2026-05-11T02:59:00Z, ACTIVE, today",
+            // vence hoje, mas a hora ja passou quando o servidor acordou
+            "2026-05-10T12:00:00Z, OVERDUE, today",
+            "2026-05-10T02:59:00Z, OVERDUE, overdue",
+            "2026-05-10T02:59:00Z, ACTIVE, overdue"
+    })
+    void eachLoanGetsTheReminderOfItsDay(OffsetDateTime dueAt, LoanStatus status, String kind) {
+        openLoans(loan(reader("a@example.test", null), "Livro", status, dueAt));
 
-        verify(emailService).enviarNotificacaoEmprestimo(
-                "reader@example.test",
-                "email.loan-due-3days.subject",
-                "email.loan-due-3days.body",
-                "Clean Architecture",
-                Locale.forLanguageTag("en-US"));
+        job.enviarLembretes(TODAY);
+
+        String key = kind.equals("overdue") ? "email.loan-overdue" : "email.loan-due-" + kind;
+        verify(outboxPublisher).publish(EventType.LOAN_REMINDER, "a@example.test",
+                key + ".subject", key + ".body=Livro", PT_BR);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"2026-05-12T12:00:00Z", "2026-05-14T12:00:00Z"})
+    void otherDaysGetNoReminder(OffsetDateTime dueAt) {
+        openLoans(loan(reader("a@example.test", null), "Livro", LoanStatus.ACTIVE, dueAt));
+
+        job.enviarLembretes(TODAY);
+
+        verifyNoInteractions(outboxPublisher);
     }
 
     @Test
-    void enviarLembretesSendsOverdueNotificationWithDefaultLocaleWhenReaderHasNoUser() {
-        Loan overdue = loan(LoanStatus.OVERDUE, OffsetDateTime.now().minusDays(2), null);
-        when(loanRepository.findByStatusAndDueAtGreaterThanEqual(eq(LoanStatus.ACTIVE), any(OffsetDateTime.class)))
-                .thenReturn(List.of())
-                .thenReturn(List.of())
-                .thenReturn(List.of());
-        when(loanRepository.findByStatus(LoanStatus.OVERDUE)).thenReturn(List.of(overdue));
+    void aReaderWithManyLoansGetsOneMessageWithTheMostUrgentFirst() {
+        Reader many = reader("many@example.test", "en-US");
+        Reader other = reader("other@example.test", null);
+        openLoans(
+                loan(many, "Daqui a tres dias", LoanStatus.ACTIVE, OffsetDateTime.parse("2026-05-13T12:00:00Z")),
+                loan(many, "Atrasado", LoanStatus.OVERDUE, OffsetDateTime.parse("2026-04-01T12:00:00Z")),
+                loan(other, "Outro", LoanStatus.OVERDUE, OffsetDateTime.parse("2026-04-02T12:00:00Z")),
+                loan(many, "Atrasado tambem", LoanStatus.OVERDUE, OffsetDateTime.parse("2026-05-01T12:00:00Z")));
 
-        job.enviarLembretes();
+        job.enviarLembretes(TODAY);
 
-        verify(emailService).enviarNotificacaoEmprestimo(
-                "reader@example.test",
-                "email.loan-overdue.subject",
-                "email.loan-overdue.body",
-                "Clean Architecture",
-                Locale.forLanguageTag("pt-BR"));
+        verify(outboxPublisher).publish(eq(EventType.LOAN_REMINDER), eq("many@example.test"),
+                eq("email.loan-overdue.subject"),
+                eq("email.loan-overdue.body=Atrasado\nemail.loan-overdue.body=Atrasado tambem\n"
+                        + "email.loan-due-3days.body=Daqui a tres dias"),
+                eq(EN_US));
+        verify(outboxPublisher).publish(EventType.LOAN_REMINDER, "other@example.test",
+                "email.loan-overdue.subject", "email.loan-overdue.body=Outro", PT_BR);
+        verifyNoMoreInteractions(outboxPublisher);
     }
 
-    private static Loan loan(LoanStatus status, OffsetDateTime dueAt, String preferredLocale) {
+    private void openLoans(Loan... loans) {
+        when(loanRepository.findByStatusIn(List.of(LoanStatus.ACTIVE, LoanStatus.OVERDUE)))
+                .thenReturn(List.of(loans));
+    }
+
+    private static Reader reader(String email, String preferredLocale) {
         Reader reader = new Reader();
-        reader.setEmail("reader@example.test");
+        reader.setId(UUID.randomUUID());
+        reader.setEmail(email);
         if (preferredLocale != null) {
             AppUser user = new AppUser();
             user.setPreferredLocale(preferredLocale);
             reader.setAppUser(user);
         }
+        return reader;
+    }
 
+    private static Loan loan(Reader reader, String title, LoanStatus status, OffsetDateTime dueAt) {
         Book book = new Book();
-        book.setTitle("Clean Architecture");
+        book.setTitle(title);
         BookCopy copy = new BookCopy();
         copy.setBook(book);
 

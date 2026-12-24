@@ -28,6 +28,7 @@ public class OutboxEvent {
         LOAN_RETURNED,
         REQUEST_ACCEPTED,
         REQUEST_REJECTED,
+        LOAN_REMINDER,
         /**
          * Recuperação de senha. Único tipo em que {@code body} não é o texto do
          * e-mail e sim o <b>link de redefinição</b>: o envio usa o template
@@ -40,7 +41,10 @@ public class OutboxEvent {
     public enum EventStatus {
         PENDING,
         SENT,
-        FAILED
+        /** Esgotou as tentativas de entrega. */
+        FAILED,
+        /** Descartado de proposito: o conteudo venceu antes do envio. */
+        DEAD_LETTER
     }
 
     @Id
@@ -71,7 +75,7 @@ public class OutboxEvent {
 
     @Builder.Default
     @Enumerated(EnumType.STRING)
-    @Column(nullable = false, length = 10)
+    @Column(nullable = false, length = 20)
     private EventStatus status = EventStatus.PENDING;
 
     @Builder.Default
