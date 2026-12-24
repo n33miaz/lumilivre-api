@@ -19,6 +19,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.RepeatedTest;
@@ -32,6 +33,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.support.TransactionOperations;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -121,6 +123,9 @@ class DailyJobsPostgresTest {
     @Autowired
     private JdbcTemplate jdbc;
 
+    @Autowired
+    private TransactionOperations transaction;
+
     private final ConcurrentLinkedQueue<String> delivered = new ConcurrentLinkedQueue<>();
 
     @BeforeEach
@@ -185,6 +190,63 @@ class DailyJobsPostgresTest {
 
         assertThat(recipients()).containsExactlyInAnyOrder("first@lumilivre.test", "second@lumilivre.test");
         assertThat(jobDays()).hasSize(3);
+    }
+
+    @Test
+    void aReturnCommittedDuringTheRunStaysAReturn() throws Exception {
+        Loan loan = newLoan(newReader(null), "2026-05-01T12:00:00Z");
+
+        runJobsWhileStaffCommits(
+                "UPDATE loan SET status = 'COMPLETED', returned_at = '2026-05-10T20:59:00Z' WHERE id = ?", loan.getId());
+
+        Loan stored = loanRepository.findById(loan.getId()).orElseThrow();
+        assertThat(stored.getStatus()).isEqualTo(LoanStatus.COMPLETED);
+        assertThat(stored.getReturnedAt().toInstant()).isEqualTo(Instant.parse("2026-05-10T20:59:00Z"));
+    }
+
+    @Test
+    void aReservationCancelledDuringTheRunStaysCancelledAndCallsNobody() throws Exception {
+        Reservation cancelled = expiredReservation(newReader(null));
+        Reservation next = reservationRepository.save(Reservation.builder()
+                .reader(newReader("next@lumilivre.test")).book(cancelled.getBook()).queuePosition(2).build());
+
+        runJobsWhileStaffCommits("UPDATE reservation SET status = 'CANCELLED' WHERE id = ?", cancelled.getId());
+
+        assertThat(reservationRepository.findById(cancelled.getId()).orElseThrow().getStatus())
+                .isEqualTo(ReservationStatus.CANCELLED);
+        assertThat(reservationRepository.findById(next.getId()).orElseThrow().getStatus())
+                .isEqualTo(ReservationStatus.WAITING);
+        assertThat(recipients()).isEmpty();
+    }
+
+    @Test
+    void aLoanDueTodayIsOverdueOnlyOnTheNextDay() {
+        Reader reader = newReader(null);
+        Loan loan = newLoan(reader, "2026-05-10T12:00:00Z");
+
+        runner.runDueJobs();
+
+        assertThat(loanRepository.findActiveLoansForReader(reader.getRegistrationNumber()))
+                .extracting(Loan::getId).containsExactly(loan.getId());
+        OffsetDateTime before = loanRepository.findById(loan.getId()).orElseThrow().getUpdatedAt();
+
+        clock.set(Instant.parse("2026-05-11T03:00:00Z"));
+        runner.runDueJobs();
+
+        Loan stored = loanRepository.findById(loan.getId()).orElseThrow();
+        assertThat(stored.getStatus()).isEqualTo(LoanStatus.OVERDUE);
+        assertThat(stored.getUpdatedAt()).isAfter(before);
+    }
+
+    @Test
+    void aReminderDroppedOnPurposeIsNotAFailedDelivery() {
+        publisher.publish(EventType.LOAN_REMINDER, "leitor@lumilivre.test", "Assunto", "Corpo");
+        clock.advance(Duration.ofDays(1));
+
+        publisher.processPendingEvents();
+
+        assertThat(delivered).isEmpty();
+        assertThat(statuses()).containsExactly("DEAD_LETTER");
     }
 
     @Test
@@ -256,6 +318,30 @@ class DailyJobsPostgresTest {
         for (long minute = 0; minute < total.toMinutes(); minute++) {
             publisher.processPendingEvents();
             clock.advance(Duration.ofMinutes(1));
+        }
+    }
+
+    /** A equipe altera a linha e so confirma depois que o job, que ja leu o estado antigo, espera por ela. */
+    private void runJobsWhileStaffCommits(String change, UUID id) throws Exception {
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> jobs = transaction.execute(status -> {
+                jdbc.update(change, id);
+                Future<?> running = pool.submit(runner::runDueJobs);
+                waitForBlockedStatement();
+                return running;
+            });
+            jobs.get(30, TimeUnit.SECONDS);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private void waitForBlockedStatement() {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        while (jdbc.queryForObject("SELECT count(*) FROM pg_locks WHERE NOT granted", Long.class) == 0) {
+            assertThat(System.nanoTime()).as("the job never reached the locked row").isLessThan(deadline);
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(20));
         }
     }
 
