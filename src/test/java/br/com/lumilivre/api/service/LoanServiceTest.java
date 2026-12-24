@@ -479,8 +479,7 @@ class LoanServiceTest {
     @Test
     void overdueCountersCombineStoredOverdueAndActivePastDueLoans() {
         when(loanRepository.countByStatusIn(List.of(LoanStatus.OVERDUE))).thenReturn(2L);
-        when(loanRepository.findByStatusAndDueAtBefore(eq(LoanStatus.ACTIVE), any()))
-                .thenReturn(List.of(loan(LoanStatus.ACTIVE, OffsetDateTime.now().minusDays(1))));
+        when(loanRepository.countByStatusAndDueAtBefore(eq(LoanStatus.ACTIVE), any())).thenReturn(1L);
 
         assertThat(service.getContagemAtrasadosReal()).isEqualTo(3);
     }

@@ -7,6 +7,7 @@ import br.com.lumilivre.api.repository.CourseRepository;
 import br.com.lumilivre.api.repository.LoanRepository;
 import br.com.lumilivre.api.repository.BookCopyRepository;
 import br.com.lumilivre.api.repository.BookRepository;
+import br.com.lumilivre.api.dto.common.IdCount;
 import br.com.lumilivre.api.dto.course.CourseStatisticsResponse;
 import br.com.lumilivre.api.enums.BookCopyStatus;
 import br.com.lumilivre.api.enums.LoanStatus;
@@ -214,15 +215,13 @@ public class ReportService {
             adicionarCelulaHeader(table, messages.resolve("report.readers.col.penalty", loc));
             adicionarCelulaHeader(table, messages.resolve("report.readers.col.loan-count", loc));
 
+            Map<UUID, Long> loansByReader = totalsById(
+                    loanRepository.countByReaders(leitores.stream().map(Reader::getId).toArray(UUID[]::new)));
+
             int row = 0;
             for (Reader a : leitores) {
                 boolean zebra = (row++ % 2) == 1;
-                long totalLoans = loanRepository.countByReader_RegistrationNumberAndStatus(
-                        a.getRegistrationNumber(), LoanStatus.ACTIVE)
-                        + loanRepository.countByReader_RegistrationNumberAndStatus(
-                                a.getRegistrationNumber(), LoanStatus.COMPLETED)
-                        + loanRepository.countByReader_RegistrationNumberAndStatus(
-                                a.getRegistrationNumber(), LoanStatus.OVERDUE);
+                long totalLoans = loansByReader.getOrDefault(a.getId(), 0L);
 
                 table.addCell(celula(a.getRegistrationNumber(), zebra));
                 table.addCell(celula(a.getFullName(), zebra));
@@ -306,14 +305,10 @@ public class ReportService {
                     prepararFiltroLike(genero), prepararFiltroLike(autor), prepararFiltroLike(editora),
                     cdd, classificacaoEtaria, tipoCapa, inicio, fim);
 
-            // Count copies once per book (reused for the KPI sum and the table column).
-            Map<UUID, Long> copias = new LinkedHashMap<>();
-            long totalExemplares = 0;
-            for (Book l : livros) {
-                long c = exemplarRepository.countByBook_Id(l.getId());
-                copias.put(l.getId(), c);
-                totalExemplares += c;
-            }
+            // One count for all books (reused for the KPI sum and the table column).
+            Map<UUID, Long> copias = totalsById(
+                    exemplarRepository.countByBooks(livros.stream().map(Book::getId).toArray(UUID[]::new)));
+            long totalExemplares = copias.values().stream().mapToLong(Long::longValue).sum();
             adicionarKpis(document,
                     new Kpi(messages.resolve("report.books.kpi.titles", loc), String.valueOf(livros.size())),
                     new Kpi(messages.resolve("report.books.kpi.copies", loc), String.valueOf(totalExemplares)));
@@ -447,6 +442,10 @@ public class ReportService {
     }
 
     // ================= MÉTODOS AUXILIARES (HELPERS) =================
+
+    private static Map<UUID, Long> totalsById(List<IdCount> rows) {
+        return rows.stream().collect(Collectors.toMap(IdCount::getId, IdCount::getTotal));
+    }
 
     private record Kpi(String label, String value) {
     }

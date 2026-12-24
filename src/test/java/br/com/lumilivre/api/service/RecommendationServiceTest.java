@@ -9,14 +9,9 @@ import static org.mockito.Mockito.when;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 import java.util.UUID;
 
 import br.com.lumilivre.api.dto.book.BookCardResponse;
-import br.com.lumilivre.api.model.Book;
-import br.com.lumilivre.api.model.BookCopy;
-import br.com.lumilivre.api.model.Genre;
-import br.com.lumilivre.api.model.Loan;
 import br.com.lumilivre.api.repository.BookRepository;
 import br.com.lumilivre.api.repository.LoanRepository;
 import org.junit.jupiter.api.Test;
@@ -48,7 +43,7 @@ class RecommendationServiceTest {
     @Test
     void recommendForReaderReturnsTopRatedWhenReaderHasNoHistory() {
         List<BookCardResponse> topRated = List.of(card("Clean Code"));
-        when(loanRepository.findByReader_RegistrationNumber(REGISTRATION_NUMBER)).thenReturn(List.of());
+        when(loanRepository.findBorrowedGenreNames(REGISTRATION_NUMBER)).thenReturn(List.of());
         when(bookRepository.findTopRated(PageRequest.of(0, 10))).thenReturn(topRated);
 
         List<BookCardResponse> result = service().recommendForReader(REGISTRATION_NUMBER);
@@ -61,8 +56,8 @@ class RecommendationServiceTest {
     void recommendForReaderUsesPreferredGenresAndExcludesReadBooks() {
         UUID readBookId = UUID.randomUUID();
         List<BookCardResponse> recommendations = new ArrayList<>(List.of(card("Domain-Driven Design")));
-        when(loanRepository.findByReader_RegistrationNumber(REGISTRATION_NUMBER))
-                .thenReturn(List.of(loan(readBookId, "Architecture")));
+        when(loanRepository.findBorrowedGenreNames(REGISTRATION_NUMBER)).thenReturn(List.of("architecture"));
+        when(loanRepository.findBorrowedBookIds(REGISTRATION_NUMBER)).thenReturn(List.of(readBookId));
         when(bookRepository.findRecomendacoesPorGenero(
                 genresCaptor.capture(),
                 readBooksCaptor.capture(),
@@ -82,8 +77,8 @@ class RecommendationServiceTest {
     @Test
     void recommendForReaderFallsBackToTopRatedWhenGenreRecommendationsAreEmpty() {
         List<BookCardResponse> topRated = List.of(card("Refactoring"));
-        when(loanRepository.findByReader_RegistrationNumber(REGISTRATION_NUMBER))
-                .thenReturn(List.of(loan(UUID.randomUUID(), "Software Engineering")));
+        when(loanRepository.findBorrowedGenreNames(REGISTRATION_NUMBER)).thenReturn(List.of("software engineering"));
+        when(loanRepository.findBorrowedBookIds(REGISTRATION_NUMBER)).thenReturn(List.of(UUID.randomUUID()));
         when(bookRepository.findRecomendacoesPorGenero(anyList(), anyList(), eq(PageRequest.of(0, 10))))
                 .thenReturn(List.of());
         when(bookRepository.findTopRated(PageRequest.of(0, 10))).thenReturn(topRated);
@@ -105,16 +100,5 @@ class RecommendationServiceTest {
                 .rating(4.8)
                 .coverUrl("https://example.test/cover.jpg")
                 .build();
-    }
-
-    private static Loan loan(UUID bookId, String genreName) {
-        Genre genre = new Genre(1, genreName);
-        Book book = Book.builder()
-                .id(bookId)
-                .title("Already Read")
-                .genres(Set.of(genre))
-                .build();
-        BookCopy copy = BookCopy.builder().book(book).build();
-        return Loan.builder().bookCopy(copy).build();
     }
 }
