@@ -185,6 +185,16 @@ class BookServiceTest {
         verify(bookRepository, never()).save(any());
     }
 
+    /** O ISBN é gravado sem os espaços das pontas, e é assim que a consulta o procura. */
+    @Test
+    void createBookFindsADuplicateIsbnTypedWithSpaces() {
+        when(bookRepository.findByIsbn("9780132350884")).thenReturn(Optional.of(Book.builder().build()));
+
+        assertThatExceptionOfType(BusinessRuleException.class)
+                .isThrownBy(() -> service().cadastrar(request().isbn(" 9780132350884 ").build(), null))
+                .satisfies(error -> assertThat(error.getMessageKey()).isEqualTo("book.isbn.already-exists"));
+    }
+
     @Test
     void createBookFillsMissingFieldsFromMetadataAndMapsRelations() {
         BookRequest request = BookRequest.builder()

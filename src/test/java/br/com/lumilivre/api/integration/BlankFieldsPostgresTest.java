@@ -2,7 +2,6 @@ package br.com.lumilivre.api.integration;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
-import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.assertj.core.api.Assertions.assertThatRuntimeException;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
@@ -194,11 +193,13 @@ class BlankFieldsPostgresTest {
         assertThat(reader.getStateCode()).isEqualTo("SP");
     }
 
-    /** IllegalArgumentException sai como 400; a restrição do banco sairia como 500. */
+    /** A regra de negócio sai como 400; a restrição do banco sairia como 500. */
     @Test
     void aStateThatIsNotATwoLetterCodeIsRefused() {
-        assertThatIllegalArgumentException().isThrownBy(
-                () -> readerService.cadastrar(typedAddress("10001").stateCode("Somewhere").build()));
+        assertThatExceptionOfType(BusinessRuleException.class)
+                .isThrownBy(() -> readerService.cadastrar(typedAddress("10001").stateCode("Somewhere").build()))
+                .satisfies(error -> assertThat(error.getMessageKey())
+                        .isEqualTo("reader.form.error.state-code.invalid"));
     }
 
     @ParameterizedTest
@@ -494,7 +495,7 @@ class BlankFieldsPostgresTest {
     void aReaderRefusedByTheDatabaseIsAnErrorOfItsRowOnly() throws Exception {
         String summary = importService.importar("leitor", sheet(READER_HEADER,
                 readerRow("10001", "", "ada@example.test"),
-                readerRow("10002", "123", "grace@example.test"),
+                new String[] {"10002", "Grace Hopper", "", "", "grace@example.test", "", "", "", "x".repeat(56)},
                 readerRow("10003", "", "mary@example.test")), Locale.US);
 
         assertThat(readerRepository.findAllMatriculas()).containsExactlyInAnyOrder("10001", "10003");
