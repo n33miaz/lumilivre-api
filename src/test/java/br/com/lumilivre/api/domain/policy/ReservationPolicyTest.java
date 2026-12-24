@@ -8,6 +8,7 @@ import java.time.OffsetDateTime;
 
 import org.junit.jupiter.api.Test;
 
+import br.com.lumilivre.api.domain.policy.BookAvailabilityPolicy.BookAvailabilityViolationException;
 import br.com.lumilivre.api.enums.ReservationStatus;
 import br.com.lumilivre.api.exception.custom.BusinessRuleException;
 
@@ -56,6 +57,14 @@ class ReservationPolicyTest {
                 null, ReservationPolicy.MAX_ACTIVE_RESERVATIONS + 1, false))
                 .isInstanceOf(BusinessRuleException.class)
                 .hasMessage("reservation.policy.limit-reached");
+    }
+
+    @Test
+    void validateCopyNotHeldComparesTheCopiesLeftWithTheReadyReservations() {
+        assertThatCode(() -> ReservationPolicy.validateCopyNotHeld(1, 1)).doesNotThrowAnyException();
+        assertThatThrownBy(() -> ReservationPolicy.validateCopyNotHeld(0, 1))
+                .isInstanceOf(BookAvailabilityViolationException.class)
+                .hasMessage("reservation.policy.copies-held");
     }
 
     @Test

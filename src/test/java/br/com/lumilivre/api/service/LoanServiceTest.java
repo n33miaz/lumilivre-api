@@ -69,6 +69,9 @@ class LoanServiceTest {
     private ReservationRepository reservationRepository;
 
     @Mock
+    private ReservationService reservationService;
+
+    @Mock
     private OutboxPublisherService outboxPublisher;
 
     @Mock
@@ -294,8 +297,6 @@ class LoanServiceTest {
         Loan loan = loan(LoanStatus.ACTIVE, OffsetDateTime.now().plusDays(1));
         when(loanRepository.findById(id)).thenReturn(Optional.of(loan));
         when(loanRepository.save(loan)).thenReturn(loan);
-        when(reservationRepository.findFirstByBook_IdAndStatusOrderByQueuePositionAsc(
-                loan.getBookCopy().getBook().getId(), ReservationStatus.WAITING)).thenReturn(Optional.empty());
 
         Loan completed = service.concluirEmprestimo(id);
 
@@ -303,35 +304,23 @@ class LoanServiceTest {
         assertThat(completed.getReturnedAt()).isNotNull();
         assertThat(completed.getBookCopy().getStatus()).isEqualTo(BookCopyStatus.AVAILABLE);
         verify(bookCopyRepository).save(completed.getBookCopy());
+        verify(reservationService).chamarProximoDaFila(completed.getBookCopy().getBook().getId());
         verify(outboxPublisher).publish(eq(EventType.LOAN_RETURNED), eq("leitor@lumilivre.test"), any(), any(), any());
     }
 
     @Test
-    void concluirEmprestimoAppliesLatePenaltyAndPromotesNextReservation() {
+    void concluirEmprestimoAppliesLatePenalty() {
         UUID id = UUID.randomUUID();
         Loan loan = loan(LoanStatus.ACTIVE, OffsetDateTime.now().minusDays(6));
-        Reservation reservation = Reservation.builder()
-                .reader(reader("54321", "next@lumilivre.test"))
-                .book(loan.getBookCopy().getBook())
-                .status(ReservationStatus.WAITING)
-                .queuePosition(1)
-                .build();
         when(loanRepository.findById(id)).thenReturn(Optional.of(loan));
         when(loanRepository.save(loan)).thenReturn(loan);
-        when(reservationRepository.findFirstByBook_IdAndStatusOrderByQueuePositionAsc(
-                loan.getBookCopy().getBook().getId(), ReservationStatus.WAITING)).thenReturn(Optional.of(reservation));
 
         service.concluirEmprestimo(id);
 
         assertThat(loan.getPenaltyCode()).isEqualTo(PenaltyCode.SUSPENSION);
         assertThat(loan.getReader().getPenaltyCode()).isEqualTo(PenaltyCode.SUSPENSION);
         assertThat(loan.getReader().getPenaltyExpiresAt()).isAfter(OffsetDateTime.now());
-        assertThat(reservation.getStatus()).isEqualTo(ReservationStatus.READY);
-        assertThat(reservation.getNotifiedAt()).isNotNull();
-        assertThat(reservation.getExpiresAt()).isNotNull();
         verify(readerRepository).save(loan.getReader());
-        verify(reservationRepository).save(reservation);
-        verify(outboxPublisher).publish(eq(EventType.REQUEST_ACCEPTED), eq("next@lumilivre.test"), any(), any(), any());
     }
 
     @ParameterizedTest

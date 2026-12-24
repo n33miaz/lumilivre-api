@@ -26,7 +26,6 @@ import br.com.lumilivre.api.config.MessageResolver;
 import br.com.lumilivre.api.domain.policy.BookAvailabilityPolicy.BookAvailabilityViolationException;
 import br.com.lumilivre.api.domain.policy.LoanPolicy;
 import br.com.lumilivre.api.domain.policy.PenaltyPolicy;
-import br.com.lumilivre.api.domain.policy.ReservationPolicy;
 import br.com.lumilivre.api.dto.loan.ActiveLoanItem;
 import br.com.lumilivre.api.dto.loan.LoanListItem;
 import br.com.lumilivre.api.dto.loan.LoanRequest;
@@ -59,6 +58,7 @@ public class LoanService {
     private final BookCopyRepository bookCopyRepository;
     private final LoanRepository loanRepository;
     private final ReservationRepository reservationRepository;
+    private final ReservationService reservationService;
     private final OutboxPublisherService outboxPublisher;
     private final MessageResolver messages;
 
@@ -103,6 +103,9 @@ public class LoanService {
         BookCopy bookCopy = bookCopyRepository.findByCopyCode(request.getCopyCode())
                 .orElseThrow(() -> ResourceNotFoundException.ofKey("book.copy.not-found"));
 
+        UUID bookId = bookCopy.getBook().getId();
+        reservationRepository.lockBook(bookId);
+
         // O UPDATE segura a linha do exemplar ate o commit, entao a segunda
         // conferencia ja enxerga qualquer emprestimo gravado por outro balcao.
         if (bookCopyRepository.borrowIfAvailable(bookCopy.getId()) == 0
@@ -110,6 +113,8 @@ public class LoanService {
                         List.of(LoanStatus.ACTIVE, LoanStatus.OVERDUE))) {
             throw new BookAvailabilityViolationException("book.copy.not-available", BookCopyStatus.BORROWED);
         }
+
+        reservationService.atenderReserva(reader.getRegistrationNumber(), bookId);
 
         Loan loan = Loan.builder()
                 .reader(reader)
@@ -187,30 +192,10 @@ public class LoanService {
         loan.setStatus(LoanStatus.COMPLETED);
         loan.setReturnedAt(now);
 
-        BookCopy bookCopy = loan.getBookCopy();
-        bookCopy.setStatus(BookCopyStatus.AVAILABLE);
-        bookCopyRepository.save(bookCopy);
-
         Loan saved = loanRepository.save(loan);
 
-        enviarEmailConclusao(reader, bookCopy, loan);
-
-        reservationRepository.findFirstByBook_IdAndStatusOrderByQueuePositionAsc(
-                bookCopy.getBook().getId(), ReservationStatus.WAITING)
-                .ifPresent(next -> {
-                    next.setStatus(ReservationStatus.READY);
-                    next.setNotifiedAt(now);
-                    next.setExpiresAt(now.plusDays(ReservationPolicy.PICKUP_DEADLINE_DAYS));
-                    reservationRepository.save(next);
-                    Locale recipientLocale = localeFor(next.getReader());
-                    outboxPublisher.publish(EventType.REQUEST_ACCEPTED,
-                            next.getReader().getEmail(),
-                            messages.resolve("email.reservation-ready.subject", recipientLocale),
-                            messages.resolve("email.reservation-ready.body", recipientLocale,
-                                    bookCopy.getBook().getTitle(),
-                                    next.getExpiresAt().toLocalDate()),
-                            recipientLocale);
-                });
+        enviarEmailConclusao(reader, loan.getBookCopy(), loan);
+        liberarExemplar(loan.getBookCopy());
 
         return saved;
     }
@@ -227,11 +212,7 @@ public class LoanService {
                 .orElseThrow(() -> ResourceNotFoundException.ofKey("loan.not-found"));
 
         if (loan.getStatus() == LoanStatus.ACTIVE || loan.getStatus() == LoanStatus.OVERDUE) {
-            BookCopy bookCopy = loan.getBookCopy();
-            if (bookCopy != null) {
-                bookCopy.setStatus(BookCopyStatus.AVAILABLE);
-                bookCopyRepository.save(bookCopy);
-            }
+            liberarExemplar(loan.getBookCopy());
         }
 
         loanRepository.deleteById(id);
@@ -419,6 +400,14 @@ public class LoanService {
 
     public List<Loan> buscarTodos() {
         return loanRepository.findAll();
+    }
+
+    private void liberarExemplar(BookCopy bookCopy) {
+        UUID bookId = bookCopy.getBook().getId();
+        reservationRepository.lockBook(bookId);
+        bookCopy.setStatus(BookCopyStatus.AVAILABLE);
+        bookCopyRepository.save(bookCopy);
+        reservationService.chamarProximoDaFila(bookId);
     }
 
     private static void validarDatas(LoanRequest request) {

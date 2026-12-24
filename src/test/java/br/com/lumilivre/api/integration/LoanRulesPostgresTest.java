@@ -15,10 +15,12 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -35,21 +37,25 @@ import br.com.lumilivre.api.enums.AgeRating;
 import br.com.lumilivre.api.enums.BookCopyStatus;
 import br.com.lumilivre.api.enums.LoanRequestStatus;
 import br.com.lumilivre.api.enums.PenaltyCode;
+import br.com.lumilivre.api.enums.ReservationStatus;
 import br.com.lumilivre.api.exception.custom.BusinessRuleException;
 import br.com.lumilivre.api.model.Book;
 import br.com.lumilivre.api.model.BookCopy;
 import br.com.lumilivre.api.model.Loan;
 import br.com.lumilivre.api.model.Reader;
+import br.com.lumilivre.api.model.Reservation;
 import br.com.lumilivre.api.repository.BookCopyRepository;
 import br.com.lumilivre.api.repository.BookRepository;
 import br.com.lumilivre.api.repository.LoanRepository;
 import br.com.lumilivre.api.repository.LoanRequestRepository;
 import br.com.lumilivre.api.repository.ReaderRepository;
+import br.com.lumilivre.api.repository.ReservationRepository;
 import br.com.lumilivre.api.service.BookCopyService;
 import br.com.lumilivre.api.service.LoanRequestService;
 import br.com.lumilivre.api.service.LoanService;
+import br.com.lumilivre.api.service.ReservationService;
 
-/** Regras de emprestimo que dependem do banco: concorrencia, travas e o que fica gravado. */
+/** Regras de emprestimo e de reserva que dependem do banco: concorrencia, travas e o que fica gravado. */
 @Testcontainers(disabledWithoutDocker = true)
 @SpringBootTest(properties = {
         "app.scheduling.enabled=false",
@@ -97,6 +103,12 @@ class LoanRulesPostgresTest {
 
     @Autowired
     private ReaderRepository readerRepository;
+
+    @Autowired
+    private ReservationService reservationService;
+
+    @Autowired
+    private ReservationRepository reservationRepository;
 
     @RepeatedTest(5)
     void twoDesksLendingTheSameCopyEndWithExactlyOneLoan() throws Exception {
@@ -184,6 +196,179 @@ class LoanRulesPostgresTest {
         assertThat(loanService.cadastrar(request).getId()).isNotNull();
     }
 
+    @Test
+    void aReturnedCopyIsKeptForTheReaderWhoReserved() {
+        BookCopy copy = newCopy();
+        Loan loan = lend(newReader(), copy);
+        Reservation reservation = reserve(copy);
+
+        loanService.concluirEmprestimo(loan.getId());
+
+        assertThat(statusOf(reservation)).isEqualTo(ReservationStatus.READY);
+        assertHeldForTheQueue(() -> lend(newReader(), copy));
+        assertThat(statusOf(copy)).isEqualTo(BookCopyStatus.AVAILABLE);
+    }
+
+    @Test
+    void theReservationEndsWhenItsReaderTakesTheBook() {
+        BookCopy copy = newCopy();
+        Loan loan = lend(newReader(), copy);
+        Reader holder = newReader();
+        Reservation held = reserve(holder, copy);
+        Reservation next = reserve(copy);
+        loanService.concluirEmprestimo(loan.getId());
+
+        lend(holder, copy);
+
+        assertThat(statusOf(held)).isEqualTo(ReservationStatus.FULFILLED);
+        assertThat(statusOf(next)).isEqualTo(ReservationStatus.WAITING);
+    }
+
+    @Test
+    void aWaitingReaderWhoTakesAFreeCopyLeavesTheQueue() {
+        BookCopy copy = newCopy();
+        Reader reader = newReader();
+        Reservation reservation = reserve(reader, copy);
+
+        lend(reader, copy);
+
+        assertThat(statusOf(reservation)).isEqualTo(ReservationStatus.FULFILLED);
+    }
+
+    @Test
+    void oneReservationHoldsOnlyOneOfTwoCopies() {
+        BookCopy first = newCopy();
+        BookCopy second = newCopy(first.getBook());
+        Loan firstLoan = lend(newReader(), first);
+        Loan secondLoan = lend(newReader(), second);
+        Reader holder = newReader();
+        Reservation reservation = reserve(holder, first);
+        loanService.concluirEmprestimo(firstLoan.getId());
+        loanService.concluirEmprestimo(secondLoan.getId());
+
+        lend(newReader(), first);
+
+        assertHeldForTheQueue(() -> lend(newReader(), second));
+        lend(holder, second);
+        assertThat(statusOf(reservation)).isEqualTo(ReservationStatus.FULFILLED);
+    }
+
+    @RepeatedTest(5)
+    void twoDesksCannotTakeTheCopyLeftForTheQueue() throws Exception {
+        BookCopy first = newCopy();
+        BookCopy second = newCopy(first.getBook());
+        Loan loan = lend(newReader(), first);
+        reserve(first);
+        loanService.concluirEmprestimo(loan.getId());
+        Reader one = newReader();
+        Reader other = newReader();
+
+        List<Throwable> failures = runTogether(() -> lend(one, first), () -> lend(other, second));
+
+        assertThat(failures).hasSize(1);
+        assertThat(failures.get(0)).hasMessage("reservation.policy.copies-held");
+    }
+
+    @Test
+    void cancellingAReadyReservationCallsTheNextReader() {
+        BookCopy copy = newCopy();
+        Loan loan = lend(newReader(), copy);
+        Reader holder = newReader();
+        Reservation held = reserve(holder, copy);
+        Reservation next = reserve(copy);
+        loanService.concluirEmprestimo(loan.getId());
+
+        reservationService.cancelarReserva(held.getId(), holder.getRegistrationNumber());
+
+        assertThat(statusOf(held)).isEqualTo(ReservationStatus.CANCELLED);
+        assertThat(statusOf(next)).isEqualTo(ReservationStatus.READY);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ReservationStatus.class, names = {"FULFILLED", "CANCELLED", "EXPIRED"})
+    void aReservationThatEndedCannotBeCancelled(ReservationStatus ended) {
+        Reader reader = newReader();
+        Reservation reservation = reserve(reader, newCopy());
+        reservation.setStatus(ended);
+        reservationRepository.save(reservation);
+
+        assertThatThrownBy(() -> reservationService.cancelarReserva(
+                reservation.getId(), reader.getRegistrationNumber()))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessage("reservation.already-ended");
+
+        assertThat(statusOf(reservation)).isEqualTo(ended);
+    }
+
+    @Test
+    void deletingAnOpenLoanCallsTheNextReader() {
+        BookCopy copy = newCopy();
+        Loan loan = lend(newReader(), copy);
+        Reservation reservation = reserve(copy);
+
+        loanService.excluir(loan.getId());
+
+        assertThat(loanRepository.existsById(loan.getId())).isFalse();
+        assertThat(statusOf(reservation)).isEqualTo(ReservationStatus.READY);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"AVAILABLE, READY", "MAINTENANCE, WAITING"})
+    void anExpiryCallsTheNextReaderOnlyWithAFreeCopy(BookCopyStatus copyStatus, ReservationStatus expected) {
+        BookCopy copy = newCopy();
+        Reservation held = reserve(copy);
+        Reservation next = reserve(copy);
+        held.setStatus(ReservationStatus.READY);
+        held.setExpiresAt(OffsetDateTime.now().minusHours(1));
+        reservationRepository.save(held);
+        copy.setStatus(copyStatus);
+        bookCopyRepository.save(copy);
+
+        reservationService.expirarReservasVencidas();
+
+        assertThat(statusOf(held)).isEqualTo(ReservationStatus.EXPIRED);
+        assertThat(statusOf(next)).isEqualTo(expected);
+    }
+
+    @RepeatedTest(5)
+    void twoReservationsAtTheSameMomentGetDifferentPositions() throws Exception {
+        BookCopy copy = newCopy();
+        Reader one = newReader();
+        Reader other = newReader();
+
+        assertThat(runTogether(() -> reserve(one, copy), () -> reserve(other, copy))).isEmpty();
+
+        assertThat(List.of(one, other))
+                .flatExtracting(reader -> reservationRepository
+                        .findByReader_RegistrationNumberOrderByCreatedAtDesc(reader.getRegistrationNumber()))
+                .extracting(Reservation::getQueuePosition)
+                .containsExactlyInAnyOrder(1, 2);
+    }
+
+    @Test
+    void aRequestIsNotApprovedWithACopyHeldForAnotherReader() {
+        BookCopy copy = newCopy();
+        Loan loan = lend(newReader(), copy);
+        reserve(copy);
+        loanService.concluirEmprestimo(loan.getId());
+        Reader reader = newReader();
+        loanRequestService.solicitarEmprestimo(reader.getRegistrationNumber(), copy.getCopyCode());
+        UUID requestId = loanRequestRepository.findByReader_RegistrationNumberAndStatus(
+                reader.getRegistrationNumber(), LoanRequestStatus.PENDING).get(0).getId();
+
+        assertHeldForTheQueue(() -> loanRequestService.processarSolicitacao(requestId, true));
+
+        assertThat(loanRequestRepository.findById(requestId).orElseThrow().getStatus())
+                .isEqualTo(LoanRequestStatus.PENDING);
+        assertThat(statusOf(copy)).isEqualTo(BookCopyStatus.AVAILABLE);
+    }
+
+    private static void assertHeldForTheQueue(ThrowingCallable attempt) {
+        assertThatThrownBy(attempt)
+                .isInstanceOf(BookAvailabilityViolationException.class)
+                .hasMessage("reservation.policy.copies-held");
+    }
+
     private static List<Throwable> runTogether(Callable<?> first, Callable<?> second) throws Exception {
         CyclicBarrier start = new CyclicBarrier(2);
         ExecutorService pool = Executors.newFixedThreadPool(2);
@@ -213,12 +398,31 @@ class LoanRulesPostgresTest {
         return bookCopyRepository.findById(copy.getId()).orElseThrow().getStatus();
     }
 
+    private ReservationStatus statusOf(Reservation reservation) {
+        return reservationRepository.findById(reservation.getId()).orElseThrow().getStatus();
+    }
+
+    private Loan lend(Reader reader, BookCopy copy) {
+        return loanService.cadastrar(loanRequest(reader, copy, OffsetDateTime.now().plusDays(14)));
+    }
+
+    private Reservation reserve(BookCopy copy) {
+        return reserve(newReader(), copy);
+    }
+
+    private Reservation reserve(Reader reader, BookCopy copy) {
+        return reservationService.criarReserva(reader.getRegistrationNumber(), copy.getBook().getId());
+    }
+
     private BookCopy newCopy() {
-        Book book = bookRepository.save(Book.builder()
+        return newCopy(bookRepository.save(Book.builder()
                 .title("Livro Teste")
                 .publisher("Editora Teste")
                 .ageRating(AgeRating.values()[0])
-                .build());
+                .build()));
+    }
+
+    private BookCopy newCopy(Book book) {
         return bookCopyRepository.save(BookCopy.builder()
                 .copyCode("T-" + shortId())
                 .book(book)
