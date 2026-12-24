@@ -1,6 +1,7 @@
 package br.com.lumilivre.api.utils;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -19,5 +20,17 @@ class TextUtilsTest {
     @Test
     void textLosesOnlyTheOuterSpaces() {
         assertThat(TextUtils.blankToNull("  Ada Lovelace ")).isEqualTo("Ada Lovelace");
+    }
+
+    @Test
+    void aStateCodeHasTwoUpperCaseLetters() {
+        assertThat(TextUtils.stateCode(" sp ")).isEqualTo("SP");
+        assertThat(TextUtils.stateCode(" ")).isNull();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"S", "SPX", "S1", "Somewhere"})
+    void anotherStateCodeIsRefused(String value) {
+        assertThatIllegalArgumentException().isThrownBy(() -> TextUtils.stateCode(value));
     }
 }

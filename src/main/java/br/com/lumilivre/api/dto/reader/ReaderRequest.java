@@ -16,7 +16,7 @@ import lombok.NoArgsConstructor;
 @AllArgsConstructor
 public class ReaderRequest {
 
-    @Pattern(regexp = "\\d{5}", message = "{reader.registration-number.pattern}")
+    @Pattern(regexp = "\\s*|\\d{5}", message = "{reader.registration-number.pattern}")
     private String registrationNumber;
 
     @NotBlank(message = "{reader.form.error.full-name.required}")
@@ -39,7 +39,7 @@ public class ReaderRequest {
     @Size(max = 80)
     private String readerCategory;
 
-    @Size(min = 8, max = 8)
+    @Pattern(regexp = "\\s*|\\d{8}", message = "{metadata.postal-code.invalid}")
     private String postalCode;
 
     private String street;

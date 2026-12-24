@@ -1,6 +1,7 @@
 package br.com.lumilivre.api.service;
 
 import static br.com.lumilivre.api.utils.TextUtils.blankToNull;
+import static br.com.lumilivre.api.utils.TextUtils.stateCode;
 
 import java.io.InputStream;
 import java.util.*;
@@ -195,7 +196,7 @@ public class ImportService {
         leitor.setStreet(blankToNull(ExcelUtils.getString(row.getCell(headerMap.get("logradouro")))));
         leitor.setDistrict(blankToNull(ExcelUtils.getString(row.getCell(headerMap.get("bairro")))));
         leitor.setCity(blankToNull(ExcelUtils.getString(row.getCell(headerMap.get("localidade")))));
-        leitor.setStateCode(blankToNull(ExcelUtils.getString(row.getCell(headerMap.get("uf")))));
+        leitor.setStateCode(lerUf(ExcelUtils.getString(row.getCell(headerMap.get("uf"))), locale));
         leitor.setStreetNumber(ExcelUtils.getInteger(row.getCell(headerMap.get("numero_casa"))));
         leitor.setAddressComplement(blankToNull(ExcelUtils.getString(row.getCell(headerMap.get("complemento")))));
 
@@ -236,6 +237,14 @@ public class ImportService {
         return leitor;
     }
 
+    private String lerUf(String valor, Locale locale) {
+        try {
+            return stateCode(valor);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException(messages.resolve("import.error.state-code.invalid", locale, valor));
+        }
+    }
+
     // ===================== IMPORTAÇÃO DE LIVROS =====================
 
     @Transactional
@@ -254,9 +263,9 @@ public class ImportService {
                 int linhaNum = row.getRowNum() + 1;
 
                 try {
-                    String isbn = ExcelUtils.getString(row.getCell(headerMap.get("isbn")));
+                    String isbn = blankToNull(ExcelUtils.getString(row.getCell(headerMap.get("isbn"))));
 
-                    if (isbn != null && !isbn.isBlank()) {
+                    if (isbn != null) {
                         if (!isbnsNoExcel.add(isbn)) {
                             logErros.add(new ErroImportacao(linhaNum,
                                     "import.error.isbn.duplicate-in-sheet", isbn));

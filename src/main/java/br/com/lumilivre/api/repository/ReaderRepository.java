@@ -26,6 +26,9 @@ public interface ReaderRepository extends JpaRepository<Reader, UUID> {
 
     boolean existsByCpf(String cpf);
 
+    /** Como o índice único, que não distingue maiúsculas de minúsculas. */
+    boolean existsByEmailIgnoreCase(String email);
+
     Optional<Reader> findByRegistrationNumber(String registrationNumber);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)

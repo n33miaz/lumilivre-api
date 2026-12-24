@@ -1,28 +1,40 @@
 package br.com.lumilivre.api.integration;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayOutputStream;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
 
+import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -33,12 +45,15 @@ import br.com.lumilivre.api.dto.book.BookListItemProjection;
 import br.com.lumilivre.api.dto.book.BookRequest;
 import br.com.lumilivre.api.dto.reader.ReaderRequest;
 import br.com.lumilivre.api.enums.LibraryType;
+import br.com.lumilivre.api.exception.custom.BusinessRuleException;
 import br.com.lumilivre.api.model.Book;
 import br.com.lumilivre.api.model.Reader;
 import br.com.lumilivre.api.repository.BookRepository;
 import br.com.lumilivre.api.repository.ReaderRepository;
 import br.com.lumilivre.api.service.BookService;
+import br.com.lumilivre.api.service.DueDateNotificationJob;
 import br.com.lumilivre.api.service.ImportService;
+import br.com.lumilivre.api.service.LoanService;
 import br.com.lumilivre.api.service.ReaderService;
 import br.com.lumilivre.api.service.SettingsService;
 import br.com.lumilivre.api.service.infra.EmailService;
@@ -83,6 +98,9 @@ class BlankFieldsPostgresTest {
     @Autowired private ReaderService readerService;
     @Autowired private ImportService importService;
     @Autowired private BookService bookService;
+    @Autowired private LoanService loanService;
+    @Autowired private DueDateNotificationJob reminders;
+    @Autowired private PasswordEncoder passwordEncoder;
     @Autowired private ReaderRepository readerRepository;
     @Autowired private BookRepository bookRepository;
     @Autowired private JdbcTemplate jdbc;
@@ -93,7 +111,7 @@ class BlankFieldsPostgresTest {
 
     @BeforeEach
     void cleanData() {
-        jdbc.execute("TRUNCATE reader, app_user, book, book_copy CASCADE");
+        jdbc.execute("TRUNCATE reader, app_user, book, book_copy, outbox_event CASCADE");
         when(settingsService.getLibraryType()).thenReturn(LibraryType.STANDARD);
         when(postalCodeRouter.lookup(any(), any())).thenReturn(Optional.empty());
         when(bookMetadataChain.findByIsbn(any())).thenReturn(Optional.empty());
@@ -165,6 +183,122 @@ class BlankFieldsPostgresTest {
                 () -> readerService.cadastrar(typedAddress("10001").stateCode("Somewhere").build()));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"", " "})
+    void aBlankRegistrationNumberIsRequiredOnlyToRegister(String blank) {
+        assertThatExceptionOfType(BusinessRuleException.class)
+                .isThrownBy(() -> readerService.cadastrar(reader(blank).build()))
+                .satisfies(error -> assertThat(error.getMessageKey())
+                        .isEqualTo("reader.form.error.registration-number.required"));
+
+        readerService.cadastrar(reader("10001").build());
+        readerService.atualizar("10001", reader(blank).phoneNumber("11999990000").build());
+
+        assertThat(stored("10001").getPhoneNumber()).isEqualTo("11999990000");
+    }
+
+    // ---- conta de acesso ----------------------------------------------------------
+
+    @Test
+    void theFirstEmailCreatesTheAccount() {
+        readerService.cadastrar(reader("10001").build());
+
+        readerService.atualizar("10001", reader("10001").email("ada@example.test").build());
+
+        var account = jdbc.queryForMap("SELECT a.email::text, a.role, a.must_change_password, a.password_hash "
+                + "FROM app_user a JOIN reader r ON r.id = a.reader_id WHERE r.registration_number = '10001'");
+        assertThat(account).containsEntry("email", "ada@example.test")
+                .containsEntry("role", "READER")
+                .containsEntry("must_change_password", true);
+        assertThat(passwordEncoder.matches("10001", (String) account.get("password_hash"))).isTrue();
+        verify(emailService).enviarSenhaInicial(eq("ada@example.test"), eq("Ada Lovelace"), eq("10001"), any());
+        readerService.resetarSenha("10001");
+    }
+
+    /** A conta que ficou sem o e-mail do cadastro é a mesma quando ele volta. */
+    @Test
+    void anEmailTypedAgainKeepsTheAccount() {
+        readerService.cadastrar(reader("10001").email("ada@example.test").build());
+        UUID account = jdbc.queryForObject("SELECT id FROM app_user", UUID.class);
+        readerService.atualizar("10001", reader("10001").email("").build());
+
+        readerService.atualizar("10001", reader("10001").email("ada@example.test").build());
+        readerService.atualizar("10001", reader("10001").email("Ada@example.test").build());
+        readerService.atualizar("10001", reader("10001").email("new@example.test").build());
+
+        assertThat(jdbc.queryForList("SELECT id FROM app_user WHERE email = 'new@example.test'", UUID.class))
+                .containsExactly(account);
+        verify(emailService, never()).enviarSenhaInicial(eq("new@example.test"), any(), any(), any());
+    }
+
+    /** O banco não distingue maiúsculas no e-mail, e a conferência também não. */
+    @ParameterizedTest
+    @ValueSource(strings = {"reader@example.test", "cleared@example.test", "staff@example.test", "Staff@Example.test"})
+    void anEmailInUseIsRefused(String email) {
+        jdbc.update("INSERT INTO reader (registration_number, full_name, email) "
+                + "VALUES ('10001', 'Grace Hopper', 'reader@example.test')");
+        readerService.cadastrar(reader("10002").email("cleared@example.test").build());
+        readerService.atualizar("10002", reader("10002").email("").build());
+        jdbc.update("INSERT INTO app_user (email, role) VALUES ('staff@example.test', 'LIBRARIAN')");
+        readerService.cadastrar(reader("10003").build());
+        readerService.cadastrar(reader("10004").email("ada@example.test").build());
+
+        for (String number : List.of("10003", "10004")) {
+            assertEmailInUse(() -> readerService.atualizar(number, reader(number).email(email).build()));
+        }
+        assertEmailInUse(() -> readerService.cadastrar(reader("10005").email(email).build()));
+    }
+
+    // ---- empréstimos de quem não tem e-mail -----------------------------------------
+
+    @Test
+    void aReaderWhoseEmailWasClearedReturnsALoan() {
+        UUID loan = loan(readerWithClearedEmail("10001"), book("First", null, null, "C1"), 5);
+
+        loanService.concluirEmprestimo(loan);
+
+        assertThat(loanStatus(loan)).isEqualTo("COMPLETED");
+        assertThat(jdbc.queryForObject("SELECT status FROM book_copy", String.class)).isEqualTo("AVAILABLE");
+        assertThat(recipients()).isEmpty();
+    }
+
+    @Test
+    void aReaderWhoseEmailWasClearedRenewsALoan() {
+        UUID loan = loan(readerWithClearedEmail("10001"), book("First", null, null, "C1"), 5);
+
+        loanService.renovar(loan);
+
+        assertThat(jdbc.queryForObject("SELECT renewal_count FROM loan", Integer.class)).isEqualTo(1);
+        assertThat(recipients()).isEmpty();
+    }
+
+    @Test
+    void theRemindersSkipOnlyTheReaderWithoutEmail() {
+        loan(readerWithClearedEmail("10001"), book("First", null, null, "C1"), -10);
+        readerService.cadastrar(reader("10002").email("grace@example.test").build());
+        loan("10002", book("Second", null, null, "C2"), -5);
+
+        reminders.enviarLembretes(LocalDate.now());
+
+        assertThat(recipients()).containsExactly("grace@example.test");
+    }
+
+    @Test
+    void theNextReaderOfTheQueueMayHaveNoEmail() {
+        readerService.cadastrar(reader("10001").email("grace@example.test").build());
+        UUID book = book("First", null, null, "C1");
+        UUID loan = loan("10001", book, 5);
+        readerWithClearedEmail("10002");
+        jdbc.update("INSERT INTO reservation (reader_id, book_id, queue_position) "
+                + "SELECT id, ?, 1 FROM reader WHERE registration_number = '10002'", book);
+
+        loanService.concluirEmprestimo(loan);
+
+        assertThat(loanStatus(loan)).isEqualTo("COMPLETED");
+        assertThat(jdbc.queryForObject("SELECT status FROM reservation", String.class)).isEqualTo("READY");
+        assertThat(recipients()).containsExactly("grace@example.test");
+    }
+
     // ---- planilhas --------------------------------------------------------------
 
     @Test
@@ -186,6 +320,42 @@ class BlankFieldsPostgresTest {
         // Como no cadastro manual: sem e-mail não há conta de acesso.
         assertThat(jdbc.queryForList("SELECT email::text FROM app_user", String.class))
                 .containsExactlyInAnyOrder("ada@example.test", "grace@example.test");
+    }
+
+    @Test
+    void anInvalidStateIsAnErrorOfItsRowOnly() throws Exception {
+        String summary = importService.importar("leitor", sheet(
+                new String[] {"matricula", "nome_completo", "cpf", "celular", "email", "data_nascimento", "cep",
+                        "logradouro", "bairro", "localidade", "uf", "numero_casa", "complemento",
+                        "curso_id", "turno_id", "modulo_id"},
+                new String[] {"10001", "Ada Lovelace", "", "", "", "", "", "", "", "", "sp"},
+                new String[] {"10002", "Grace Hopper", "", "", "", "", "", "", "", "", "Somewhere"},
+                new String[] {"10003", "Mary Jackson", "", "", "", "", "", "", "", "", "SP"}), Locale.US);
+
+        assertThat(readerRepository.findAllMatriculas()).containsExactlyInAnyOrder("10001", "10003");
+        assertThat(stored("10001").getStateCode()).isEqualTo("SP");
+        assertThat(summary).contains("Row 3: ").contains("Somewhere");
+    }
+
+    /** O texto calculado por uma fórmula chega com os espaços que ela produziu. */
+    @Test
+    void theSameIsbnWithASpaceIsADuplicate() throws Exception {
+        String[] header = {"isbn", "nome", "autor", "editora", "data_lancamento", "numero_paginas", "edicao",
+                "volume", "sinopse", "imagem", "classificacao_etaria", "tipo_capa", "cdd_codigo"};
+        book("Stored", null, "9780000000002", "C1");
+
+        String summary = importService.importar("livro", sheet(header,
+                bookRow("9780000000001", "First"),
+                bookRow("=9780000000001 ", "Repeated"),
+                bookRow("=9780000000002 ", "Already stored"),
+                bookRow("=9780000000003 ", "Third")), Locale.US);
+
+        assertThat(bookRepository.findAll()).extracting(Book::getTitle, Book::getIsbn)
+                .containsExactlyInAnyOrder(
+                        tuple("Stored", "9780000000002"),
+                        tuple("First", "9780000000001"),
+                        tuple("Third", "9780000000003"));
+        assertThat(summary).contains("Row 3: ").contains("Row 4: ");
     }
 
     @Test
@@ -251,6 +421,17 @@ class BlankFieldsPostgresTest {
         assertThat(bookService.findById(id)).isEmpty();
     }
 
+    @Test
+    void theBookCountFollowsADeletion() {
+        UUID id = book("First", null, null, "C1");
+        book("Second", null, null, "C2");
+        long before = bookService.getContagemLivros();
+
+        bookService.excluirLivroComExemplares(id);
+
+        assertThat(bookService.getContagemLivros()).isEqualTo(before - 1);
+    }
+
     // ---- apoio ------------------------------------------------------------------------
 
     private static ReaderRequest.ReaderRequestBuilder reader(String number) {
@@ -264,6 +445,34 @@ class BlankFieldsPostgresTest {
 
     private Reader stored(String number) {
         return readerRepository.findByRegistrationNumber(number).orElseThrow();
+    }
+
+    private static void assertEmailInUse(ThrowingCallable action) {
+        assertThatExceptionOfType(BusinessRuleException.class).isThrownBy(action)
+                .satisfies(error -> assertThat(error.getMessageKey()).isEqualTo("reader.email.already-in-use"));
+    }
+
+    private String readerWithClearedEmail(String number) {
+        readerService.cadastrar(reader(number).email("ada@example.test").build());
+        readerService.atualizar(number, reader(number).email("").build());
+        return number;
+    }
+
+    private UUID loan(String readerNumber, UUID book, int daysLeft) {
+        jdbc.update("UPDATE book_copy SET status = 'BORROWED' WHERE book_id = ?", book);
+        OffsetDateTime due = OffsetDateTime.now().plusDays(daysLeft);
+        return jdbc.queryForObject("INSERT INTO loan (reader_id, book_copy_id, borrowed_at, due_at, status) "
+                + "SELECT r.id, c.id, ?, ?, 'ACTIVE' FROM reader r, book_copy c "
+                + "WHERE r.registration_number = ? AND c.book_id = ? RETURNING id",
+                UUID.class, due.minusDays(14), due, readerNumber, book);
+    }
+
+    private String loanStatus(UUID id) {
+        return jdbc.queryForObject("SELECT status FROM loan WHERE id = ?", String.class, id);
+    }
+
+    private List<String> recipients() {
+        return jdbc.queryForList("SELECT recipient_email FROM outbox_event ORDER BY id", String.class);
     }
 
     private void threeBooks() {
@@ -290,13 +499,19 @@ class BlankFieldsPostgresTest {
         return new String[] {isbn, title, "Ada Lovelace", "Publisher", "", "", "", "", "", "", "", "", dewey};
     }
 
+    /** Um valor que começa com {@code =} vira o resultado, já calculado, de uma fórmula. */
     private static MockMultipartFile sheet(String[]... rows) throws Exception {
         try (Workbook workbook = new XSSFWorkbook(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             Sheet sheet = workbook.createSheet();
             for (int i = 0; i < rows.length; i++) {
                 Row row = sheet.createRow(i);
                 for (int j = 0; j < rows[i].length; j++) {
-                    row.createCell(j).setCellValue(rows[i][j]);
+                    Cell cell = row.createCell(j);
+                    boolean formula = rows[i][j].startsWith("=");
+                    if (formula) {
+                        cell.setCellFormula("A1");
+                    }
+                    cell.setCellValue(formula ? rows[i][j].substring(1) : rows[i][j]);
                 }
             }
             workbook.write(out);

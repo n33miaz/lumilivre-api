@@ -2,11 +2,10 @@ package br.com.lumilivre.api.service;
 
 import static br.com.lumilivre.api.config.CacheNames.READER_COUNT;
 import static br.com.lumilivre.api.utils.TextUtils.blankToNull;
+import static br.com.lumilivre.api.utils.TextUtils.stateCode;
 
 import java.time.LocalDate;
 import java.util.List;
-
-import java.util.Locale;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -168,7 +167,11 @@ public class ReaderService {
     @Transactional
     @CacheEvict(value = READER_COUNT, allEntries = true)
     public Reader cadastrar(ReaderRequest request) {
-        if (readerRepository.existsByRegistrationNumber(request.getRegistrationNumber())) {
+        String matricula = blankToNull(request.getRegistrationNumber());
+        if (matricula == null) {
+            throw BusinessRuleException.ofKey("reader.form.error.registration-number.required");
+        }
+        if (readerRepository.existsByRegistrationNumber(matricula)) {
             throw BusinessRuleException.ofKey("reader.registration.already-registered");
         }
 
@@ -177,35 +180,15 @@ public class ReaderService {
             throw BusinessRuleException.ofKey("reader.cpf.already-registered");
         }
 
-        String email = blankToNull(request.getEmail());
-        if (email != null && appUserRepository.existsByEmail(email)) {
-            throw BusinessRuleException.ofKey("reader.email.already-in-use");
-        }
+        Reader reader = new Reader();
+        validarEmailLivre(reader, blankToNull(request.getEmail()));
 
         RelatedEntities relatedEntities = buscarEntidadesRelacionadas(request);
 
-        Reader reader = new Reader();
         mapearDtoParaEntidade(reader, request, relatedEntities);
         preencherEnderecoPorCep(reader, request.getPostalCode());
 
-        if (reader.getEmail() != null) {
-            AppUser appUser = criarUsuarioParaLeitor(reader);
-            reader.setAppUser(appUser);
-        }
-
-        Reader savedReader = readerRepository.save(reader);
-
-        if (reader.getEmail() != null) {
-            try {
-                Locale locale = LocaleContextHolder.getLocale();
-                emailService.enviarSenhaInicial(
-                        reader.getEmail(), reader.getFullName(), request.getRegistrationNumber(), locale);
-            } catch (Exception e) {
-                System.err.println("Erro ao enviar email: " + e.getMessage());
-            }
-        }
-
-        return savedReader;
+        return reader.getEmail() == null ? readerRepository.save(reader) : salvarComContaNova(reader);
     }
 
     @Auditable(action = "READER_UPDATED", targetParam = "#matricula")
@@ -219,13 +202,21 @@ public class ReaderService {
             throw BusinessRuleException.ofKey("reader.cpf.already-in-use-by-other");
         }
 
+        // Antes de alterar o leitor: a consulta gravaria o e-mail repetido e pararia no índice único.
+        validarEmailLivre(reader, blankToNull(request.getEmail()));
+        boolean semEmailAntes = blankToNull(reader.getEmail()) == null;
+
         RelatedEntities relatedEntities = buscarEntidadesRelacionadas(request);
 
-        manterPrimeiroAcessoAoCorrigirMatricula(reader, request.getRegistrationNumber());
+        manterPrimeiroAcessoAoCorrigirMatricula(reader, blankToNull(request.getRegistrationNumber()));
         mapearDtoParaEntidade(reader, request, relatedEntities);
         preencherEnderecoPorCep(reader, request.getPostalCode());
 
         // NÃO resetar a senha ao editar o CPF (era um vetor de senha previsível).
+
+        if (reader.getAppUser() == null && semEmailAntes && reader.getEmail() != null) {
+            return salvarComContaNova(reader);
+        }
 
         // A conta não existe sem e-mail: esvaziar o do cadastro mantém o endereço de acesso.
         if (reader.getAppUser() != null && reader.getEmail() != null
@@ -234,6 +225,33 @@ public class ReaderService {
         }
 
         return readerRepository.save(reader);
+    }
+
+    /** O endereço que já é do próprio leitor, no cadastro ou na conta, continua disponível para ele. */
+    private void validarEmailLivre(Reader reader, String email) {
+        if (email == null) {
+            return;
+        }
+        AppUser appUser = reader.getAppUser();
+        boolean mudaNoCadastro = !email.equalsIgnoreCase(reader.getEmail());
+        boolean mudaNaConta = appUser == null ? mudaNoCadastro : !email.equalsIgnoreCase(appUser.getEmail());
+        if ((mudaNoCadastro && readerRepository.existsByEmailIgnoreCase(email))
+                || (mudaNaConta && appUserRepository.existsByEmailIgnoreCase(email))) {
+            throw BusinessRuleException.ofKey("reader.email.already-in-use");
+        }
+    }
+
+    /** O primeiro e-mail do leitor, no cadastro ou em uma edição, abre a conta e avisa a senha inicial. */
+    private Reader salvarComContaNova(Reader reader) {
+        reader.setAppUser(criarUsuarioParaLeitor(reader));
+        Reader savedReader = readerRepository.save(reader);
+        try {
+            emailService.enviarSenhaInicial(reader.getEmail(), reader.getFullName(),
+                    reader.getRegistrationNumber(), LocaleContextHolder.getLocale());
+        } catch (Exception e) {
+            log.warn("Initial password message not sent: {}", e.getMessage());
+        }
+        return savedReader;
     }
 
     /**
@@ -366,8 +384,9 @@ public class ReaderService {
     }
 
     private void mapearDtoParaEntidade(Reader reader, ReaderRequest request, RelatedEntities relatedEntities) {
-        if (request.getRegistrationNumber() != null) {
-            reader.setRegistrationNumber(request.getRegistrationNumber());
+        String matricula = blankToNull(request.getRegistrationNumber());
+        if (matricula != null) {
+            reader.setRegistrationNumber(matricula);
         }
         reader.setFullName(blankToNull(request.getFullName()));
         reader.setCpf(blankToNull(request.getCpf()));
@@ -378,7 +397,7 @@ public class ReaderService {
         reader.setStreet(blankToNull(request.getStreet()));
         reader.setDistrict(blankToNull(request.getDistrict()));
         reader.setCity(blankToNull(request.getCity()));
-        reader.setStateCode(normalizarUf(request.getStateCode()));
+        reader.setStateCode(stateCode(request.getStateCode()));
         reader.setStreetNumber(request.getStreetNumber());
         reader.setAddressComplement(blankToNull(request.getAddressComplement()));
         reader.setCourse(relatedEntities.course());
@@ -393,19 +412,6 @@ public class ReaderService {
                 reader.setPenaltyCode(parseEnum(request.getPenaltyCode(), PenaltyCode.class));
             }
         }
-    }
-
-    /** Antes do banco, que só aceita duas letras maiúsculas e responderia com um erro 500. */
-    private static String normalizarUf(String value) {
-        String uf = blankToNull(value);
-        if (uf == null) {
-            return null;
-        }
-        uf = uf.toUpperCase(Locale.ROOT);
-        if (!uf.matches("[A-Z]{2}")) {
-            throw new IllegalArgumentException("stateCode must have two letters");
-        }
-        return uf;
     }
 
     private void preencherEnderecoPorCep(Reader reader, String cep) {

@@ -368,7 +368,8 @@ public class BookService {
     @Transactional
     @Caching(evict = {
             @CacheEvict(value = MOBILE_CATALOG, allEntries = true),
-            @CacheEvict(value = BOOK_DETAIL, key = "#id")
+            @CacheEvict(value = BOOK_DETAIL, key = "#id"),
+            @CacheEvict(value = BOOK_COUNT, allEntries = true)
     })
     public void excluirLivroComExemplares(UUID id) {
         if (!bookRepository.existsById(id)) {

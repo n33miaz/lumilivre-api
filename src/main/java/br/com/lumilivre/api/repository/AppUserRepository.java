@@ -28,6 +28,9 @@ public interface AppUserRepository extends JpaRepository<AppUser, UUID>, JpaSpec
 
     boolean existsByEmail(String email);
 
+    /** Como o índice único, que não distingue maiúsculas de minúsculas. */
+    boolean existsByEmailIgnoreCase(String email);
+
     boolean existsByReader(Reader reader);
 
     Optional<AppUser> findByEmail(String email);
