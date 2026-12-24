@@ -20,6 +20,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Arrays;
 import java.util.HexFormat;
@@ -42,6 +43,9 @@ class PictureOnlyTest {
     private static final byte[] DETAILS = ascii("DETAILS");
     /** O cabeçalho de um quadro VP8 de 1x1. */
     private static final byte[] LOSSY = HexFormat.of().parseHex("1002009d012a01000100");
+    /** O EXIF gravado para a orientação 6. */
+    private static final String ONLY_ORIENTATION =
+            "457869660000" + "4d4d002a00000008" + "0001" + "011200030000000100060000" + "00000000";
 
     @ParameterizedTest
     @EnumSource(value = StorageBucket.class, names = { "COVERS", "AVATARS" })
@@ -70,11 +74,50 @@ class PictureOnlyTest {
 
         byte[] stored = PictureOnly.of(photo, StorageBucket.AVATARS);
 
-        byte[] onlyOrientation = HexFormat.of().parseHex(
-                "457869660000" + "4d4d002a00000008" + "0001" + "011200030000000100060000" + "00000000");
-        assertThat(stored).isEqualTo(jpegWith(segment(0xE1, onlyOrientation)));
+        assertThat(stored).isEqualTo(jpegWith(segment(0xE1, HexFormat.of().parseHex(ONLY_ORIENTATION))));
         assertThat(pixels(stored)).isEqualTo(pixels(photo));
         assertThat(PictureOnly.of(stored, StorageBucket.AVATARS)).isEqualTo(stored);
+    }
+
+    /** O endereço do próximo diretório, de 4 bytes, falta ou está cortado. */
+    @ParameterizedTest
+    @MethodSource("exifsWithoutTheFinalAddress")
+    void jpegKeepsTheOrientationOfAnExifWithoutTheFinalAddress(byte[] exif) throws Exception {
+        byte[] photo = jpegWith(segment(0xE1, exif));
+
+        byte[] stored = PictureOnly.of(photo, StorageBucket.AVATARS);
+
+        assertThat(stored).isEqualTo(jpegWith(segment(0xE1, HexFormat.of().parseHex(ONLY_ORIENTATION))));
+        assertThat(pixels(stored)).isEqualTo(pixels(photo));
+        assertThat(PictureOnly.of(stored, StorageBucket.AVATARS)).isEqualTo(stored);
+    }
+
+    @Test
+    void jpegDropsAnOrientationCutBeforeTheEndOfItsEntry() {
+        byte[] exif = exifWithoutFinalAddress(ByteOrder.BIG_ENDIAN, false, 0);
+
+        for (int length = 0; length < exif.length; length++) {
+            assertThat(PictureOnly.of(jpegWith(segment(0xE1, Arrays.copyOf(exif, length))), StorageBucket.AVATARS))
+                    .isEqualTo(image("jpg"));
+        }
+    }
+
+    /** Cada byte com cada valor possível: o arquivo é aceito ou recusado, sem outro erro. */
+    @ParameterizedTest
+    @MethodSource("exifsWithoutTheFinalAddress")
+    void anAlteredPictureIsStoredOrRefused(byte[] exif) {
+        byte[] photo = jpegWith(segment(0xE1, exif));
+
+        for (int position = 0; position < photo.length; position++) {
+            byte[] altered = photo.clone();
+            for (int value = 0; value < 256; value++) {
+                altered[position] = (byte) value;
+                assertStoredOrRefused(altered);
+            }
+        }
+        for (int length = 0; length < photo.length; length++) {
+            assertStoredOrRefused(Arrays.copyOf(photo, length));
+        }
     }
 
     /** O EXIF não faz parte da imagem: ilegível, sai sem impedir o envio. */
@@ -430,6 +473,33 @@ class PictureOnlyTest {
                 join(signature, pngChunk("IHDR", new byte[14]), afterHeader),
                 pngWith(pngChunk("IHDR", Arrays.copyOfRange(png, 16, 29))),
                 join(Arrays.copyOf(png, 33), pngChunk("IDAT", new byte[0]), pngChunk("IEND", new byte[0])));
+    }
+
+    static Stream<byte[]> exifsWithoutTheFinalAddress() {
+        return Stream.of(ByteOrder.BIG_ENDIAN, ByteOrder.LITTLE_ENDIAN).flatMap(order -> Stream.of(
+                exifWithoutFinalAddress(order, false, 0),
+                exifWithoutFinalAddress(order, true, 0),
+                exifWithoutFinalAddress(order, false, 3)));
+    }
+
+    /** A orientação 6 na última entrada, depois da largura quando pedida, e o que sobrou do endereço. */
+    private static byte[] exifWithoutFinalAddress(ByteOrder order, boolean width, int rest) {
+        ByteBuffer tiff = ByteBuffer.allocate((width ? 34 : 22) + rest).order(order);
+        tiff.put(ascii(order == ByteOrder.BIG_ENDIAN ? "MM" : "II")).putShort((short) 42).putInt(8);
+        tiff.putShort((short) (width ? 2 : 1));
+        if (width) {
+            tiff.putShort((short) 0x0100).putShort((short) 3).putInt(1).putShort((short) 40).putShort((short) 0);
+        }
+        tiff.putShort((short) 0x0112).putShort((short) 3).putInt(1).putShort((short) 6).putShort((short) 0);
+        return join(ascii("Exif\0\0"), tiff.array());
+    }
+
+    private static void assertStoredOrRefused(byte[] bytes) {
+        try {
+            assertThat(PictureOnly.of(bytes, StorageBucket.COVERS)).hasSizeLessThanOrEqualTo(bytes.length + 4);
+        } catch (StorageException e) {
+            assertThat(e).hasMessage("The image is damaged or incomplete.");
+        }
     }
 
     private static void assertRefused(byte[] bytes) {
