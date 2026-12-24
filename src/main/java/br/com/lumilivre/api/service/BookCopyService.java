@@ -82,7 +82,7 @@ public class BookCopyService {
     @Auditable(action = "COPY_UPDATED", targetParam = "#copyCode")
     @Transactional
     public void atualizar(String copyCode, BookCopyRequest request) {
-        BookCopy bookCopy = bookCopyRepository.findByCopyCode(copyCode)
+        BookCopy bookCopy = bookCopyRepository.findByCopyCodeForUpdate(copyCode)
                 .orElseThrow(() -> ResourceNotFoundException.ofKey("book.copy.not-found-by-code", copyCode));
 
         if (request.getBookId() == null) {
@@ -93,6 +93,10 @@ public class BookCopyService {
                 .orElseThrow(() -> ResourceNotFoundException.ofKey("book.not-found-by-provided-id"));
 
         BookCopyStatus status = parseStatus(request.getStatus());
+
+        if (status == BookCopyStatus.AVAILABLE && hasOpenLoan(copyCode)) {
+            throw BusinessRuleException.ofKey("book.copy.cannot-release-active-loan");
+        }
 
         try {
             bookCopy.setStatus(status);
@@ -112,14 +116,16 @@ public class BookCopyService {
         BookCopy bookCopy = bookCopyRepository.findByCopyCode(copyCode)
                 .orElseThrow(() -> ResourceNotFoundException.ofKey("book.copy.not-found-by-code", copyCode));
 
-        boolean isOnActiveLoan = loanRepository.existsByBookCopy_CopyCodeAndStatusIn(copyCode,
-                List.of(LoanStatus.ACTIVE, LoanStatus.OVERDUE));
-
-        if (isOnActiveLoan) {
+        if (hasOpenLoan(copyCode)) {
             throw BusinessRuleException.ofKey("book.copy.cannot-delete-active-loan");
         }
 
         bookCopyRepository.delete(bookCopy);
+    }
+
+    private boolean hasOpenLoan(String copyCode) {
+        return loanRepository.existsByBookCopy_CopyCodeAndStatusIn(copyCode,
+                List.of(LoanStatus.ACTIVE, LoanStatus.OVERDUE));
     }
 
     private void validarDadosExemplar(BookCopyRequest request) {
