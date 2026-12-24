@@ -2,6 +2,7 @@ package br.com.lumilivre.api.exception;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.sql.SQLException;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.time.format.FormatStyle;
@@ -23,6 +24,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.context.MessageSource;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -208,6 +210,39 @@ class GlobalExceptionHandlerI18nTest {
             .isEqualTo("Campo de ordenação inválido: 'id;DROP TABLE book--'. Campos aceitos: title, copyCode.");
         assertThat(enUs.getBody().getMessage())
             .isEqualTo("Invalid sort field: 'id;DROP TABLE book--'. Accepted fields: title, copyCode.");
+    }
+
+    // ---- Restrição recusada pelo banco -----------------------------------------
+
+    @ParameterizedTest(name = "SQLSTATE {0} em {1} => {2}")
+    @CsvSource({
+        "23503, pt-BR, RECORD_IN_USE", "23503, en-US, RECORD_IN_USE", "23503, es, RECORD_IN_USE",
+        "23503, zh, RECORD_IN_USE", "23503, hi, RECORD_IN_USE",
+        "23001, en-US, RECORD_IN_USE",
+        "23505, pt-BR, DATA_CONFLICT", "23505, en-US, DATA_CONFLICT", "23505, es, DATA_CONFLICT",
+        "23505, zh, DATA_CONFLICT", "23505, hi, DATA_CONFLICT"
+    })
+    void refusedConstraintIsACodedConflictWithoutDatabaseDetail(String state, String tag, String code) {
+        ResponseEntity<ErrorResponse> response = handler.handleRefusedConstraint(
+            refusedBy(state), Locale.forLanguageTag(tag), webRequest("DELETE", "/api/readers/1"));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(response.getBody().getCode()).isEqualTo(code);
+        assertThat(response.getBody().getError()).doesNotContain("error.");
+        assertThat(response.getBody().getMessage()).doesNotContain("error.", "app_user", "fk_", "12345678901");
+    }
+
+    @Test
+    void anErrorOfTheSameFamilyThatIsNotAConstraintStaysAsServerError() {
+        ResponseEntity<ErrorResponse> response = handler.handleRefusedConstraint(
+            refusedBy("22001"), Locale.forLanguageTag("en-US"), webRequest("POST", "/api/readers"));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
+    }
+
+    private static DataIntegrityViolationException refusedBy(String sqlState) {
+        return new DataIntegrityViolationException("could not execute statement", new SQLException(
+            "violates constraint \"fk_app_user_reader\" on table \"app_user\": (cpf)=(12345678901)", sqlState));
     }
 
     // ---- T06: penalidade em segunda pessoa, com data localizada ---------------

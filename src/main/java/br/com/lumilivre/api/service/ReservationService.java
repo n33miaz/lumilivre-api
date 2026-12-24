@@ -6,6 +6,7 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
 
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -36,6 +37,7 @@ public class ReservationService {
     private final BookCopyRepository bookCopyRepository;
     private final OutboxPublisherService outboxPublisher;
     private final MessageResolver messages;
+    private final JdbcTemplate jdbc;
 
     @Auditable(action = "RESERVATION_CREATED", targetParam = "#matricula")
     @Transactional
@@ -59,6 +61,7 @@ public class ReservationService {
         ReservationPolicy.validateNewReservation(
                 reader.getPenaltyExpiresAt(), activeReservations, alreadyReserved);
 
+        ReaderRecordsService.refuseErased(jdbc, reader.getId());
         int nextPosition = reservationRepository.maxQueuePosition(bookId) + 1;
 
         Reservation reservation = Reservation.builder()
@@ -70,7 +73,7 @@ public class ReservationService {
         Reservation saved = reservationRepository.save(reservation);
 
         Locale locale = localeFor(reader);
-        outboxPublisher.publish(EventType.REQUEST_ACCEPTED, reader.getEmail(),
+        outboxPublisher.publishToReader(EventType.REQUEST_ACCEPTED, reader,
                 messages.resolve("email.reservation-registered.subject", locale),
                 messages.resolve("email.reservation-registered.body", locale,
                         book.getTitle(), nextPosition),
@@ -113,8 +116,8 @@ public class ReservationService {
                     reservationRepository.save(next);
 
                     Locale locale = localeFor(next.getReader());
-                    outboxPublisher.publish(EventType.REQUEST_ACCEPTED,
-                            next.getReader().getEmail(),
+                    outboxPublisher.publishToReader(EventType.REQUEST_ACCEPTED,
+                            next.getReader(),
                             messages.resolve("email.reservation-ready.subject", locale),
                             messages.resolve("email.reservation-ready.body", locale,
                                     next.getBook().getTitle(),

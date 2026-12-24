@@ -99,12 +99,13 @@ public class SupabaseStorageProvider implements StorageProvider {
     /** Fora do circuit breaker: falha de limpeza não pode suspender os envios. */
     @Override
     public void delete(String url, StorageBucket bucket) {
-        String objectName = StoredObject.nameIn(url, publicFolderUrl(bucket)).orElse(null);
+        String objectName = StoredObject.nameIn(url, publicFolderUrl(bucket), supabaseUrl + "/").orElse(null);
         if (objectName == null) {
             return;
         }
-        HttpResponse<String> response = send(request(bucket, objectName).DELETE().build());
-        if (response.statusCode() / 100 != 2) {
+        HttpResponse<String> response = send(request(bucket, StoredObject.encode(objectName)).DELETE().build());
+        // Um arquivo que já não existe chega ao mesmo resultado da remoção.
+        if (response.statusCode() / 100 != 2 && !response.body().contains("Object not found")) {
             throw new StorageException("Supabase removal failed: " + response.statusCode() + " - " + response.body());
         }
     }

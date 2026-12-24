@@ -2,7 +2,9 @@ package br.com.lumilivre.api.service;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -76,8 +78,8 @@ class DueDateNotificationJobTest {
         job.enviarLembretes(TODAY);
 
         String key = kind.equals("overdue") ? "email.loan-overdue" : "email.loan-due-" + kind;
-        verify(outboxPublisher).publish(EventType.LOAN_REMINDER, "a@example.test",
-                key + ".subject", key + ".body=Livro", PT_BR);
+        verify(outboxPublisher).publishToReader(eq(EventType.LOAN_REMINDER), argThat(to -> "a@example.test".equals(to.getEmail())),
+                eq(key + ".subject"), eq(key + ".body=Livro"), eq(PT_BR));
     }
 
     @ParameterizedTest
@@ -102,12 +104,12 @@ class DueDateNotificationJobTest {
 
         job.enviarLembretes(TODAY);
 
-        verify(outboxPublisher).publish(eq(EventType.LOAN_REMINDER), eq("many@example.test"),
+        verify(outboxPublisher).publishToReader(eq(EventType.LOAN_REMINDER), same(many),
                 eq("email.loan-overdue.subject"),
                 eq("email.loan-overdue.body=Atrasado\nemail.loan-overdue.body=Atrasado tambem\n"
                         + "email.loan-due-3days.body=Daqui a tres dias"),
                 eq(EN_US));
-        verify(outboxPublisher).publish(EventType.LOAN_REMINDER, "other@example.test",
+        verify(outboxPublisher).publishToReader(EventType.LOAN_REMINDER, other,
                 "email.loan-overdue.subject", "email.loan-overdue.body=Outro", PT_BR);
         verifyNoMoreInteractions(outboxPublisher);
     }

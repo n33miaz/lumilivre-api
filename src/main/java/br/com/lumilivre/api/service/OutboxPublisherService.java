@@ -11,8 +11,10 @@ import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionOperations;
 
@@ -20,6 +22,7 @@ import br.com.lumilivre.api.domain.policy.PenaltyPolicy;
 import br.com.lumilivre.api.model.OutboxEvent;
 import br.com.lumilivre.api.model.OutboxEvent.EventStatus;
 import br.com.lumilivre.api.model.OutboxEvent.EventType;
+import br.com.lumilivre.api.model.Reader;
 import br.com.lumilivre.api.repository.OutboxEventRepository;
 import br.com.lumilivre.api.service.infra.EmailService;
 
@@ -31,17 +34,19 @@ public class OutboxPublisherService {
 
     private final OutboxEventRepository outboxRepository;
     private final EmailService emailService;
+    private final JdbcTemplate jdbc;
     private final TransactionOperations transaction;
     private final Clock clock;
     private final int batchSize;
     private final List<Duration> retryDelays;
 
     public OutboxPublisherService(OutboxEventRepository outboxRepository, EmailService emailService,
-            TransactionOperations transaction, Clock clock,
+            JdbcTemplate jdbc, TransactionOperations transaction, Clock clock,
             @Value("${app.outbox.batch-size:20}") int batchSize,
             @Value("${app.outbox.retry-delays:1m,5m,15m,1h,3h,8h,24h}") List<Duration> retryDelays) {
         this.outboxRepository = outboxRepository;
         this.emailService = emailService;
+        this.jdbc = jdbc;
         this.transaction = transaction;
         this.clock = clock;
         this.batchSize = batchSize;
@@ -51,6 +56,7 @@ public class OutboxPublisherService {
     /**
      * Persiste um evento no outbox usando o locale padrão (pt-BR).
      * Mantido por compatibilidade; prefira a sobrecarga com {@link Locale}.
+     * Para um leitor, use {@link #publishToReader}.
      */
     @Transactional
     public void publish(EventType type, String recipientEmail, String subject, String body) {
@@ -58,7 +64,26 @@ public class OutboxPublisherService {
     }
 
     /**
-     * Persiste um evento no outbox dentro da transação do chamador, registrando o
+     * Toda mensagem a um leitor passa por aqui. O endereço é lido de novo com a
+     * trava de {@link ReaderRecordsService#refuseErased}: espera uma anonimização em
+     * andamento e segura a próxima até o commit. Um leitor que ficou sem endereço não
+     * recebe nada, e o texto, que pode trazer o nome antigo, não é gravado.
+     *
+     * <p>O que o chamador alterou vai antes ao banco: quem já segura a chave do leitor
+     * não pode ainda ter uma alteração dele para gravar, ou duas transações esperariam
+     * uma pela outra.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void publishToReader(EventType type, Reader reader, String subject, String body, Locale locale) {
+        outboxRepository.flush();
+        jdbc.queryForList("SELECT email FROM reader WHERE id = ? FOR KEY SHARE", String.class, reader.getId())
+                .forEach(email -> publish(type, email, subject, body, locale));
+    }
+
+    /**
+     * Para quem não é leitor, ou para o endereço da conta, como a redefinição de senha.
+     *
+     * <p>Persiste um evento no outbox dentro da transação do chamador, registrando o
      * locale do destinatário para que o envio assíncrono renderize o shell do
      * e-mail no mesmo idioma do assunto/corpo já resolvidos. Sem endereço não há
      * o que enviar, e nenhum evento é criado.

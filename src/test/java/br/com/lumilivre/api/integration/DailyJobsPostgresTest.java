@@ -153,7 +153,7 @@ class DailyJobsPostgresTest {
         assertThat(reservationRepository.findById(expired.getId()).orElseThrow().getStatus())
                 .isEqualTo(ReservationStatus.EXPIRED);
         assertThat(recipients()).containsExactly("late@lumilivre.test");
-        assertThat(jobDays()).hasSize(3).containsOnly(LocalDate.of(2026, 5, 10));
+        assertThat(jobDays()).hasSize(4).containsOnly(LocalDate.of(2026, 5, 10));
 
         clock.set(Instant.parse("2026-05-11T02:59:00Z"));
         runner.runDueJobs();
@@ -162,7 +162,7 @@ class DailyJobsPostgresTest {
         clock.set(Instant.parse("2026-05-11T03:00:00Z"));
         runner.runDueJobs();
         assertThat(recipients()).hasSize(2);
-        assertThat(jobDays()).hasSize(3).containsOnly(LocalDate.of(2026, 5, 11));
+        assertThat(jobDays()).hasSize(4).containsOnly(LocalDate.of(2026, 5, 11));
     }
 
     @RepeatedTest(5)
@@ -172,7 +172,7 @@ class DailyJobsPostgresTest {
         together(runner::runDueJobs);
 
         assertThat(recipients()).containsExactly("late@lumilivre.test");
-        assertThat(jobDays()).hasSize(3).containsOnly(LocalDate.of(2026, 5, 10));
+        assertThat(jobDays()).hasSize(4).containsOnly(LocalDate.of(2026, 5, 10));
     }
 
     @Test
@@ -187,13 +187,13 @@ class DailyJobsPostgresTest {
             jdbc.execute("ALTER TABLE outbox_event DROP CONSTRAINT ck_test_refuse");
         }
         assertThat(recipients()).isEmpty();
-        assertThat(jobDays()).hasSize(2);
+        assertThat(jobDays()).hasSize(3);
 
         clock.advance(Duration.ofHours(1));
         runner.runDueJobs();
 
         assertThat(recipients()).containsExactlyInAnyOrder("first@lumilivre.test", "second@lumilivre.test");
-        assertThat(jobDays()).hasSize(3);
+        assertThat(jobDays()).hasSize(4);
     }
 
     @Test
