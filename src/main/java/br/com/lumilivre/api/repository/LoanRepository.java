@@ -7,6 +7,7 @@ import java.util.UUID;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -36,6 +37,11 @@ public interface LoanRepository extends JpaRepository<Loan, UUID> {
     long countByDueAtBetween(OffsetDateTime inicio, OffsetDateTime fim);
 
     List<Loan> findByStatusAndDueAtBefore(LoanStatus status, OffsetDateTime now);
+
+    /** Uma so instrucao: o emprestimo devolvido ao mesmo tempo ja nao esta ACTIVE e fica como esta. */
+    @Modifying(flushAutomatically = true)
+    @Query("UPDATE Loan e SET e.status = OVERDUE WHERE e.status = ACTIVE AND e.dueAt < :limit")
+    int markOverdueDueBefore(@Param("limit") OffsetDateTime limit);
 
     List<Loan> findByStatusAndDueAtGreaterThanEqual(LoanStatus status, OffsetDateTime now);
 

@@ -6,7 +6,6 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
 
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -144,24 +143,25 @@ public class ReservationService {
         });
     }
 
-    @Scheduled(cron = "0 0 4 * * *")
     @Transactional
     public void expirarReservasVencidas() {
         OffsetDateTime now = OffsetDateTime.now();
-        int count = 0;
+        int expired = 0;
 
         for (UUID bookId : reservationRepository.findBookIdsWithExpiredPickup(now)) {
             reservationRepository.lockBook(bookId);
             for (Reservation r : reservationRepository.findByBook_IdAndStatusAndExpiresAtBefore(
                     bookId, ReservationStatus.READY, now)) {
-                r.setStatus(ReservationStatus.EXPIRED);
-                reservationRepository.save(r);
-                chamarProximoDaFila(bookId);
-                count++;
+                if (reservationRepository.expireIfReady(r.getId(), now) == 1) {
+                    chamarProximoDaFila(bookId);
+                    expired++;
+                }
             }
         }
 
-        if (count > 0) log.info("ReservationService: {} reservation(s) expired.", count);
+        if (expired > 0) {
+            log.info("ReservationService: {} reservation(s) expired.", expired);
+        }
     }
 
     private long exemplaresLivres(UUID bookId) {

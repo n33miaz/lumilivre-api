@@ -59,6 +59,14 @@ class PenaltyPolicyTest {
         assertThat(PenaltyPolicy.isActive(null, null, now)).isFalse();
     }
 
+    /** O registro e uma anotacao: sem data de fim, nao suspende nem bloqueia o leitor. */
+    @Test
+    void aRecordWithoutEndDateIsANoteThatBlocksNothing() {
+        assertThat(PenaltyPolicy.suspendsReader(PenaltyCode.RECORD)).isFalse();
+        assertThat(PenaltyPolicy.blocksUntilRelease(PenaltyCode.RECORD)).isFalse();
+        assertThat(PenaltyPolicy.isActive(PenaltyCode.RECORD, null, OffsetDateTime.now())).isFalse();
+    }
+
     @Test
     void calculateRejectsNegativeDaysLate() {
         assertThatThrownBy(() -> PenaltyPolicy.calculate(-1))

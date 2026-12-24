@@ -7,6 +7,7 @@ import java.util.UUID;
 
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -52,6 +53,11 @@ public interface ReservationRepository extends JpaRepository<Reservation, UUID> 
             UUID bookId, ReservationStatus status, OffsetDateTime now);
 
     long countByBook_IdAndStatus(UUID bookId, ReservationStatus status);
+
+    /** Devolve 1 se expirou; 0 se a reserva foi cancelada ou retirada depois da leitura do job. */
+    @Modifying(flushAutomatically = true)
+    @Query("UPDATE Reservation r SET r.status = EXPIRED WHERE r.id = :id AND r.status = READY AND r.expiresAt < :now")
+    int expireIfReady(@Param("id") UUID id, @Param("now") OffsetDateTime now);
 
     long countByStatus(ReservationStatus status);
 }
