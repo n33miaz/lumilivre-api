@@ -118,6 +118,11 @@ public class LoanRequestService {
         return REQUEST_CREATED_KEY;
     }
 
+    /**
+     * Trava o leitor antes do pedido, na ordem da anonimizacao: uma espera a outra sem
+     * segurar o que ela precisa. O pedido so e lido depois, entao o que a anonimizacao
+     * cancelou, ou outro balcao respondeu, nao e respondido de novo.
+     */
     @Auditable(action = "REQUEST_PROCESSED", targetParam = "#id")
     @Transactional
     @Caching(evict = {
@@ -126,7 +131,8 @@ public class LoanRequestService {
             @CacheEvict(value = DASHBOARD_OVERDUE_LIST, allEntries = true)
     })
     public String processarSolicitacao(UUID id, boolean aceitar) {
-        LoanRequest request = loanRequestRepository.findById(id)
+        loanRequestRepository.lockReaderOf(id);
+        LoanRequest request = loanRequestRepository.findByIdForUpdate(id)
                 .orElseThrow(() -> ResourceNotFoundException.ofKey("request.not-found"));
 
         Reader reader = request.getReader();

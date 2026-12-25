@@ -82,6 +82,7 @@ depois dela, e já encontra um leitor sem dados pessoais.
 | Em andamento | O que acontece |
 |--------------|----------------|
 | Foto, solicitação, reserva, interesse em livro ou edição do cadastro | recusado (`400`); o arquivo recém-enviado sai do storage |
+| Resposta da equipe a uma solicitação | quem chegou primeiro termina: a solicitação fica respondida, sem mensagem guardada, ou já está cancelada e a resposta é recusada (`422`). Aceita, há um empréstimo em aberto e a anonimização é recusada |
 | Empréstimo que a equipe está gravando | a anonimização espera; se já tiver passado, o empréstimo é aceito, sem mensagem ao leitor |
 | Mensagem ao leitor | o endereço é lido de novo na hora de gravar; sem endereço, nada é gravado |
 | E-mail que já estava saindo | termina de sair; os outros da fila seguem, uma vez cada |
@@ -91,7 +92,10 @@ de novo. A consulta do CEP acontece antes de a edição travar o leitor.
 
 Duas anonimizações ao mesmo tempo não se bloqueiam. Se outra alteração do mesmo leitor
 impedir a anonimização, nada é apagado e a resposta é `409` com `code` `CONCURRENT_CHANGE`:
-repita o pedido.
+repita o pedido. A mesma resposta sai para qualquer pedido que o banco desfaz para resolver
+uma espera entre dois, ou porque a espera passou do limite: nada foi gravado.
+
+Quem altera uma solicitação trava antes o leitor dela, como a anonimização faz.
 
 O que o pedido não alcança: endereços IP e navegador nas trilhas, que saem pelo prazo
 abaixo; valores que o leitor já tinha trocado antes; o que alguém digitar no login depois,
@@ -103,6 +107,8 @@ trabalho publicado no mural; e cópias de segurança do banco.
 Leitor, livro ou exemplar com empréstimo, solicitação ou reserva não pode ser
 excluído. A API responde `409` com `code` `RECORD_IN_USE`. Outros conflitos com o que
 já está gravado, como um valor único repetido, respondem `409` com `DATA_CONFLICT`.
+Um valor que falta ou está fora dos limites da coluna não é conflito: responde `400` com
+`INVALID_VALUE`, e repetir o mesmo pedido não adianta.
 
 ## Prazo das trilhas
 

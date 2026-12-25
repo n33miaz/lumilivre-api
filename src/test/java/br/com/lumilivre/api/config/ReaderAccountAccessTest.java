@@ -1,5 +1,7 @@
 package br.com.lumilivre.api.config;
 
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
@@ -9,6 +11,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -17,10 +20,14 @@ import java.util.Optional;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.dao.CannotAcquireLockException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.MediaType;
@@ -196,6 +203,19 @@ class ReaderAccountAccessTest {
                         .header("Authorization", bearer(librarian)))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("CONCURRENT_CHANGE"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(classes = {PessimisticLockingFailureException.class, CannotAcquireLockException.class})
+    void aLockEndedByTheDatabaseAnswersConflict(Class<? extends RuntimeException> ended) throws Exception {
+        when(appUserRepository.findByRegistrationNumberForUpdate(OWN)).thenThrow(
+                ended.getConstructor(String.class).newInstance("waits for ShareLock on transaction 42"));
+
+        mockMvc.perform(patch("/api/readers/{number}/reset-password", OWN)
+                        .header("Authorization", bearer(librarian)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("CONCURRENT_CHANGE"))
+                .andExpect(content().string(not(containsString("ShareLock"))));
     }
 
     @Test

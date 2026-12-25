@@ -13,10 +13,13 @@ import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.OptimisticLockingFailureException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.UncategorizedSQLException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.DisabledException;
 import org.springframework.security.authentication.LockedException;
@@ -44,6 +47,12 @@ public class GlobalExceptionHandler {
 
     /** SQLSTATE de chave estrangeira recusada; o 23001 é o de RESTRICT a partir do PostgreSQL 18. */
     private static final Set<String> RECORD_IN_USE_STATES = Set.of("23503", "23001");
+
+    /** SQLSTATE de valor ausente (23502) ou fora dos limites da coluna (23514). */
+    private static final Set<String> INVALID_VALUE_STATES = Set.of("23502", "23514");
+
+    /** SQLSTATE do {@code lock_timeout}, que o JdbcTemplate não classifica como trava. */
+    private static final String LOCK_NOT_AVAILABLE_STATE = "55P03";
 
     private final MessageResolver messages;
 
@@ -232,55 +241,50 @@ public class GlobalExceptionHandler {
     }
 
     /**
-     * A conta mudou entre a leitura e a escrita: nada foi gravado, e repetir o
-     * pedido parte do estado atual. O {@code code} permite ao cliente oferecer a
-     * nova tentativa sem depender do texto.
+     * O registro mudou entre a leitura e a escrita, ou o banco desfez a espera por uma
+     * trava (deadlock ou tempo esgotado): nada foi gravado, e repetir o pedido parte
+     * do estado atual. O {@code code} permite ao cliente oferecer a nova tentativa sem
+     * depender do texto.
      */
-    @ExceptionHandler(OptimisticLockingFailureException.class)
+    @ExceptionHandler({
+        OptimisticLockingFailureException.class,
+        PessimisticLockingFailureException.class,
+        UncategorizedSQLException.class
+    })
     public ResponseEntity<ErrorResponse> handleConcurrentChange(
-            OptimisticLockingFailureException ex, Locale locale, WebRequest request) {
-        ErrorResponse body = ErrorResponse.builder()
-            .status(HttpStatus.CONFLICT.value())
-            .error(messages.resolve("error.business-rule.title", locale))
-            .message(messages.resolve("error.invalid-request.message", locale))
-            .path(extractPath(request))
-            .correlationId(MDC.get("correlationId"))
-            .code("CONCURRENT_CHANGE")
-            .build();
-        return ResponseEntity.status(HttpStatus.CONFLICT)
-            .header("Content-Language", locale.toLanguageTag())
-            .body(body);
+            DataAccessException ex, Locale locale, WebRequest request) {
+        if (ex instanceof UncategorizedSQLException && !LOCK_NOT_AVAILABLE_STATE.equals(sqlState(ex))) {
+            return handleGlobal(ex, locale, request);
+        }
+        return codedResponse(HttpStatus.CONFLICT, "CONCURRENT_CHANGE",
+            "error.business-rule.title", "error.invalid-request.message", locale, request);
     }
 
     /**
      * O banco recusou a gravação para não quebrar uma relação ou uma unicidade:
-     * 409, porque o pedido é válido e o conflito é com o que já está gravado. A
-     * mensagem do banco cita tabela e valores, então nem ela nem a exceção vão para
-     * a resposta ou para este log. Erros da mesma família que não são de restrição
-     * (SQLSTATE fora da classe 23, como texto longo demais) seguem como 500.
+     * 409, porque o pedido é válido e o conflito é com o que já está gravado. Um valor
+     * ausente ou fora dos limites é erro do próprio pedido, que não passa se for
+     * repetido: 400. A mensagem do banco cita tabela e valores, então nem ela nem a
+     * exceção vão para a resposta ou para este log. Erros da mesma família que não são
+     * de restrição (SQLSTATE fora da classe 23, como texto longo demais) seguem como 500.
      */
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<ErrorResponse> handleRefusedConstraint(
             DataIntegrityViolationException ex, Locale locale, WebRequest request) {
-        String state = ex.getMostSpecificCause() instanceof SQLException sql ? sql.getSQLState() : null;
+        String state = sqlState(ex);
         if (state == null || !state.startsWith("23")) {
             return handleGlobal(ex, locale, request);
         }
         log.warn("Restricao do banco recusou {} [correlationId={}, sqlState={}]",
             extractPath(request), MDC.get("correlationId"), state);
+        if (INVALID_VALUE_STATES.contains(state)) {
+            return codedResponse(HttpStatus.BAD_REQUEST, "INVALID_VALUE",
+                "error.invalid-request.title", "error.invalid-request.message", locale, request);
+        }
         boolean inUse = RECORD_IN_USE_STATES.contains(state);
-        ErrorResponse body = ErrorResponse.builder()
-            .status(HttpStatus.CONFLICT.value())
-            .error(messages.resolve("error.data-conflict.title", locale))
-            .message(messages.resolve(
-                inUse ? "error.record-in-use.message" : "error.data-conflict.message", locale))
-            .path(extractPath(request))
-            .correlationId(MDC.get("correlationId"))
-            .code(inUse ? "RECORD_IN_USE" : "DATA_CONFLICT")
-            .build();
-        return ResponseEntity.status(HttpStatus.CONFLICT)
-            .header("Content-Language", locale.toLanguageTag())
-            .body(body);
+        return codedResponse(HttpStatus.CONFLICT, inUse ? "RECORD_IN_USE" : "DATA_CONFLICT",
+            "error.data-conflict.title", inUse ? "error.record-in-use.message" : "error.data-conflict.message",
+            locale, request);
     }
 
     @ExceptionHandler(AccessDeniedException.class)
@@ -321,6 +325,26 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(status)
             .header("Content-Language", locale.toLanguageTag())
             .body(body);
+    }
+
+    /** Resposta com {@code code}, para o cliente decidir sem depender do texto. */
+    private ResponseEntity<ErrorResponse> codedResponse(
+            HttpStatus status, String code, String titleKey, String messageKey, Locale locale, WebRequest request) {
+        ErrorResponse body = ErrorResponse.builder()
+            .status(status.value())
+            .error(messages.resolve(titleKey, locale))
+            .message(messages.resolve(messageKey, locale))
+            .path(extractPath(request))
+            .correlationId(MDC.get("correlationId"))
+            .code(code)
+            .build();
+        return ResponseEntity.status(status)
+            .header("Content-Language", locale.toLanguageTag())
+            .body(body);
+    }
+
+    private static String sqlState(DataAccessException ex) {
+        return ex.getMostSpecificCause() instanceof SQLException sql ? sql.getSQLState() : null;
     }
 
     private String extractPath(WebRequest request) {
