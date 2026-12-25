@@ -293,6 +293,7 @@ class ImportServiceTest {
         InOrder order = inOrder(bookCopyRepository, bookService);
         order.verify(bookCopyRepository, times(2)).saveAll(any());
         order.verify(bookService).limparCaches();
+        verify(bookService, times(1)).limparCaches();
     }
 
     @Test
@@ -303,6 +304,43 @@ class ImportServiceTest {
         }), Locale.US);
 
         verify(bookService, never()).limparCaches();
+    }
+
+    /** O sinal e a casa decimal de um número não são pontuação: sem eles, o valor seria outro. */
+    @Test
+    void importRefusesASignedOrFractionalNumberAsAnIdentifier() throws Exception {
+        when(settingsService.getLibraryType()).thenReturn(LibraryType.STANDARD);
+
+        String summary = service().importar("leitor", xlsx("readers", sheet -> {
+            readerHeader(sheet);
+            row(sheet, 1, "10001", "Ada Lovelace", -11111111111d, "", "", "", "", "", "", "", "", "", "", "", "", "");
+            row(sheet, 2, "10002", "Ada Lovelace", 123456789.12, "", "", "", "", "", "", "", "", "", "", "", "", "");
+        }), Locale.US);
+
+        verify(readerRepository, never()).saveAll(any());
+        assertThat(summary).contains("import.error.value.invalid [cpf, -11111111111]")
+                .contains("import.error.value.invalid [cpf, 123456789.12]");
+    }
+
+    @Test
+    void importHashesNoPasswordForARepeatedRow() throws Exception {
+        when(settingsService.getLibraryType()).thenReturn(LibraryType.STANDARD);
+
+        service().importar("leitor", xlsx("readers", sheet -> {
+            readerHeader(sheet);
+            for (int i = 1; i <= 2; i++) {
+                row(sheet, i, "10001", "Ada Lovelace", "", "", "ada@example.test", "", "", "", "", "", "", "", "",
+                        "", "", "");
+            }
+        }), Locale.US);
+
+        verify(passwordEncoder, times(1)).encode("10001");
+    }
+
+    private static void readerHeader(Sheet sheet) {
+        header(sheet, "matricula", "nome_completo", "cpf", "celular", "email", "data_nascimento", "cep",
+                "logradouro", "bairro", "localidade", "uf", "numero_casa", "complemento", "curso_id", "turno_id",
+                "modulo_id");
     }
 
     private ImportService service() {

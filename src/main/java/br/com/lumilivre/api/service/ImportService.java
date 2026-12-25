@@ -163,7 +163,13 @@ public class ImportService {
                 throw BusinessRuleException.ofKey("import.error.email.already-linked", leitor.getEmail());
             }
 
-            // Como no cadastro manual: a conta de acesso exige e-mail.
+            chaves.reservar(celulas.linha(),
+                    new Chave("import.error.registration.duplicate-in-sheet", matricula, matricula),
+                    new Chave("import.error.cpf.duplicate-in-sheet", leitor.getCpf(), leitor.getCpf()),
+                    new Chave("import.error.email.duplicate-in-sheet", email, leitor.getEmail()));
+
+            // Depois das chaves: a senha de uma linha repetida não precisa ser calculada.
+            // Como no cadastro manual, a conta de acesso exige e-mail.
             if (leitor.getEmail() != null) {
                 AppUser usuario = new AppUser();
                 usuario.setEmail(leitor.getEmail());
@@ -174,11 +180,6 @@ public class ImportService {
                 usuario.setMustChangePassword(true);
                 leitor.setAppUser(usuario);
             }
-
-            chaves.reservar(celulas.linha(),
-                    new Chave("import.error.registration.duplicate-in-sheet", matricula, matricula),
-                    new Chave("import.error.cpf.duplicate-in-sheet", leitor.getCpf(), leitor.getCpf()),
-                    new Chave("import.error.email.duplicate-in-sheet", email, leitor.getEmail()));
             return leitor;
         });
 
@@ -511,7 +512,7 @@ public class ImportService {
     }
 
     /**
-     * As chaves das linhas aceitas. Reservar é o último passo da leitura de uma linha:
+     * As chaves das linhas aceitas. Reservar é o último passo que pode recusar uma linha:
      * a recusada não reserva nada, e a sua versão corrigida, mais abaixo, é aceita.
      */
     private static final class ChavesReservadas {
@@ -578,7 +579,9 @@ public class ImportService {
         /** Só os dígitos: a pontuação é formato, mas uma letra indica que o valor é outro. */
         String digitos(String coluna) {
             String valor = texto(coluna);
-            if (valor.chars().anyMatch(Character::isLetter)) {
+            // O sinal e a casa decimal de um número também fazem dele outro valor.
+            boolean numero = ExcelUtils.contentType(celula(coluna)) == CellType.NUMERIC;
+            if (valor.chars().anyMatch(c -> numero ? !Character.isDigit(c) : Character.isLetter(c))) {
                 throw invalido(coluna, valor);
             }
             return blankToNull(valor.replaceAll("\\D", ""));
