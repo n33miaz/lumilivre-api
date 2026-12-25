@@ -187,8 +187,8 @@ class LoanCountsPostgresTest {
 
         Cost<String> report = measure(this::readerReport);
 
-        // 1 lista + 10 contas de usuario (lado inverso do OneToOne) + 1 contagem.
-        assertThat(report.statements()).isEqualTo(12);
+        // 1 lista, ja com as contas de usuario (lado inverso do OneToOne), + 1 contagem.
+        assertThat(report.statements()).isEqualTo(2);
     }
 
     @Test

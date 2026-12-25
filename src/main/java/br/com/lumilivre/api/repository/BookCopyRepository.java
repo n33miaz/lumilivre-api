@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
@@ -21,6 +22,7 @@ import jakarta.persistence.LockModeType;
 @Repository
 public interface BookCopyRepository extends JpaRepository<BookCopy, UUID> {
 
+    @EntityGraph(attributePaths = "book")
     Optional<BookCopy> findByCopyCode(String copyCode);
 
     /** Mesma busca, segurando a linha ate o fim da transacao: editar e emprestar nao se cruzam. */

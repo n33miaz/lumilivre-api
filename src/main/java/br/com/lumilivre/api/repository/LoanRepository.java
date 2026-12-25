@@ -2,10 +2,12 @@ package br.com.lumilivre.api.repository;
 
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -20,6 +22,13 @@ import br.com.lumilivre.api.model.Loan;
 @Repository
 public interface LoanRepository extends JpaRepository<Loan, UUID> {
 
+    /** O que a resposta de um emprestimo mostra: ela e montada fora da transacao. */
+    @Override
+    @EntityGraph(attributePaths = {"reader.course", "reader.appUser", "bookCopy.book"})
+    Optional<Loan> findById(UUID id);
+
+    /** A conta vem junto porque o lado inverso do OneToOne nunca e LAZY: sem o join, uma consulta por leitor. */
+    @EntityGraph(attributePaths = {"reader.appUser", "bookCopy.book"})
     List<Loan> findByStatusIn(List<LoanStatus> statuses);
 
     long countByStatusIn(List<LoanStatus> statuses);
@@ -43,7 +52,10 @@ public interface LoanRepository extends JpaRepository<Loan, UUID> {
     @Query("UPDATE Loan e SET e.status = OVERDUE WHERE e.status = ACTIVE AND e.dueAt < :limit")
     int markOverdueDueBefore(@Param("limit") OffsetDateTime limit);
 
-    List<Loan> findByReader_RegistrationNumber(String registrationNumber);
+    /** Na ordem de registro, como as duas listas abaixo: sem ORDER BY, os joins mudariam a ordem. */
+    @EntityGraph(attributePaths = {"reader.course", "reader.appUser", "bookCopy.book"})
+    @Query("SELECT e FROM Loan e WHERE e.reader.registrationNumber = :matricula ORDER BY e.createdAt")
+    List<Loan> findByReader_RegistrationNumber(@Param("matricula") String matricula);
 
     List<Loan> findByBookCopy_CopyCode(String copyCode);
 
@@ -128,8 +140,10 @@ public interface LoanRepository extends JpaRepository<Loan, UUID> {
             JOIN FETCH ex.book
             JOIN FETCH e.reader a
             LEFT JOIN FETCH a.course
+            LEFT JOIN FETCH a.appUser
             WHERE a.registrationNumber = :matricula
               AND e.status = br.com.lumilivre.api.enums.LoanStatus.ACTIVE
+            ORDER BY e.createdAt
             """)
     List<Loan> findActiveLoansForReader(@Param("matricula") String matricula);
 
@@ -140,8 +154,10 @@ public interface LoanRepository extends JpaRepository<Loan, UUID> {
             JOIN FETCH ex.book
             JOIN FETCH e.reader a
             LEFT JOIN FETCH a.course
+            LEFT JOIN FETCH a.appUser
             WHERE a.registrationNumber = :matricula
               AND e.status = br.com.lumilivre.api.enums.LoanStatus.COMPLETED
+            ORDER BY e.createdAt
             """)
     List<Loan> findLoanHistoryForReader(@Param("matricula") String matricula);
 
@@ -171,6 +187,7 @@ public interface LoanRepository extends JpaRepository<Loan, UUID> {
             LEFT JOIN FETCH e.reader a
             LEFT JOIN FETCH a.course
             LEFT JOIN FETCH a.academicModule
+            LEFT JOIN FETCH a.appUser
             LEFT JOIN FETCH e.bookCopy ex
             LEFT JOIN FETCH ex.book l
             WHERE (cast(:inicio as timestamp) IS NULL OR e.borrowedAt >= :inicio)

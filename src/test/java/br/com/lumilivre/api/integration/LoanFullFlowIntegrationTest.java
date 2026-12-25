@@ -109,8 +109,7 @@ class LoanFullFlowIntegrationTest {
         assertThat(copyAfter.getStatus()).isEqualTo(BookCopyStatus.BORROWED);
 
         List<Loan> loansForReader = loanRepository.findAll().stream()
-                .filter(l -> l.getReader().getRegistrationNumber()
-                        .equals(pendingAfter.getReader().getRegistrationNumber()))
+                .filter(l -> l.getReader().getId().equals(pendingAfter.getReader().getId()))
                 .filter(l -> l.getBookCopy().getId().equals(TARGET_COPY_ID))
                 .filter(l -> l.getStatus() == LoanStatus.ACTIVE)
                 .toList();

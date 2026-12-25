@@ -9,6 +9,7 @@ import java.util.UUID;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -24,6 +25,11 @@ import br.com.lumilivre.api.model.Book;
 
 @Repository
 public interface BookRepository extends JpaRepository<Book, UUID> {
+
+    /** Com o CDD, que a ficha mostra fora da transacao. */
+    @Override
+    @EntityGraph(attributePaths = "deweyClassification")
+    Optional<Book> findById(UUID id);
 
     Optional<Book> findByIsbn(String isbn);
 

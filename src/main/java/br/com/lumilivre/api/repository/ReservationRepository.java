@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
@@ -22,6 +23,7 @@ public interface ReservationRepository extends JpaRepository<Reservation, UUID> 
 
     Optional<Reservation> findFirstByBook_IdAndStatusOrderByQueuePositionAsc(UUID bookId, ReservationStatus status);
 
+    @EntityGraph(attributePaths = "book")
     List<Reservation> findByReader_RegistrationNumberOrderByCreatedAtDesc(String registrationNumber);
 
     /**

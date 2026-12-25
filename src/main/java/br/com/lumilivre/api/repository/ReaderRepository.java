@@ -9,6 +9,7 @@ import java.util.UUID;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
@@ -29,6 +30,8 @@ public interface ReaderRepository extends JpaRepository<Reader, UUID> {
     /** Como o índice único, que não distingue maiúsculas de minúsculas. */
     boolean existsByEmailIgnoreCase(String email);
 
+    /** O leitor com tudo que a ficha mostra: ela e montada fora da transacao. */
+    @EntityGraph(attributePaths = {"course", "studyShift", "academicModule", "appUser"})
     Optional<Reader> findByRegistrationNumber(String registrationNumber);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
@@ -99,6 +102,7 @@ public interface ReaderRepository extends JpaRepository<Reader, UUID> {
             LEFT JOIN FETCH a.course
             LEFT JOIN FETCH a.studyShift
             LEFT JOIN FETCH a.academicModule
+            LEFT JOIN FETCH a.appUser
             WHERE (:idModulo IS NULL OR a.academicModule.id = :idModulo)
               AND (:idCurso IS NULL OR a.course.id = :idCurso)
               AND (:idTurno IS NULL OR a.studyShift.id = :idTurno)
