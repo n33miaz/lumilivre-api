@@ -1,5 +1,6 @@
 package br.com.lumilivre.api.domain.policy;
 
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
@@ -17,12 +18,19 @@ public final class PenaltyPolicy {
 
     private PenaltyPolicy() {}
 
+    /** Dia da biblioteca em que o instante cai. */
+    public static LocalDate libraryDay(OffsetDateTime instant) {
+        return instant.atZoneSameInstant(LIBRARY_ZONE).toLocalDate();
+    }
+
+    /** Primeiro instante do dia; o dia vai dele, inclusive, ate o inicio do seguinte, exclusive. */
+    public static OffsetDateTime startOfLibraryDay(LocalDate day) {
+        return day.atStartOfDay(LIBRARY_ZONE).toOffsetDateTime();
+    }
+
     /** Dias de calendario entre o vencimento e a devolucao; devolver no dia nao e atraso. */
     public static long daysLate(OffsetDateTime dueAt, OffsetDateTime returnedAt) {
-        long days = ChronoUnit.DAYS.between(
-                dueAt.atZoneSameInstant(LIBRARY_ZONE).toLocalDate(),
-                returnedAt.atZoneSameInstant(LIBRARY_ZONE).toLocalDate());
-        return Math.max(0, days);
+        return Math.max(0, ChronoUnit.DAYS.between(libraryDay(dueAt), libraryDay(returnedAt)));
     }
 
     /** O registro fica so no emprestimo; os demais codigos suspendem o leitor. */

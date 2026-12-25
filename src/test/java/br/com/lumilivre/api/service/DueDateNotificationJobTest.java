@@ -11,7 +11,6 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
-import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Locale;
@@ -39,7 +38,8 @@ class DueDateNotificationJobTest {
 
     private static final Locale PT_BR = Locale.forLanguageTag("pt-BR");
     private static final Locale EN_US = Locale.forLanguageTag("en-US");
-    private static final LocalDate TODAY = LocalDate.of(2026, 5, 10);
+    /** 23:59 de 10 de maio em Sao Paulo, ja dia 11 em UTC. */
+    private static final OffsetDateTime STARTED_AT = OffsetDateTime.parse("2026-05-11T02:59:00Z");
 
     @Mock
     private LoanRepository loanRepository;
@@ -75,11 +75,11 @@ class DueDateNotificationJobTest {
     void eachLoanGetsTheReminderOfItsDay(OffsetDateTime dueAt, LoanStatus status, String kind) {
         openLoans(loan(reader("a@example.test", null), "Livro", status, dueAt));
 
-        job.enviarLembretes(TODAY);
+        job.enviarLembretes(STARTED_AT);
 
         String key = kind.equals("overdue") ? "email.loan-overdue" : "email.loan-due-" + kind;
         verify(outboxPublisher).publishToReader(eq(EventType.LOAN_REMINDER), argThat(to -> "a@example.test".equals(to.getEmail())),
-                eq(key + ".subject"), eq(key + ".body=Livro"), eq(PT_BR));
+                eq(key + ".subject"), eq(key + ".body=Livro"), eq(PT_BR), same(STARTED_AT));
     }
 
     @ParameterizedTest
@@ -87,7 +87,7 @@ class DueDateNotificationJobTest {
     void otherDaysGetNoReminder(OffsetDateTime dueAt) {
         openLoans(loan(reader("a@example.test", null), "Livro", LoanStatus.ACTIVE, dueAt));
 
-        job.enviarLembretes(TODAY);
+        job.enviarLembretes(STARTED_AT);
 
         verifyNoInteractions(outboxPublisher);
     }
@@ -102,15 +102,15 @@ class DueDateNotificationJobTest {
                 loan(other, "Outro", LoanStatus.OVERDUE, OffsetDateTime.parse("2026-04-02T12:00:00Z")),
                 loan(many, "Atrasado tambem", LoanStatus.OVERDUE, OffsetDateTime.parse("2026-05-01T12:00:00Z")));
 
-        job.enviarLembretes(TODAY);
+        job.enviarLembretes(STARTED_AT);
 
         verify(outboxPublisher).publishToReader(eq(EventType.LOAN_REMINDER), same(many),
                 eq("email.loan-overdue.subject"),
                 eq("email.loan-overdue.body=Atrasado\nemail.loan-overdue.body=Atrasado tambem\n"
                         + "email.loan-due-3days.body=Daqui a tres dias"),
-                eq(EN_US));
+                eq(EN_US), same(STARTED_AT));
         verify(outboxPublisher).publishToReader(EventType.LOAN_REMINDER, other,
-                "email.loan-overdue.subject", "email.loan-overdue.body=Outro", PT_BR);
+                "email.loan-overdue.subject", "email.loan-overdue.body=Outro", PT_BR, STARTED_AT);
         verifyNoMoreInteractions(outboxPublisher);
     }
 

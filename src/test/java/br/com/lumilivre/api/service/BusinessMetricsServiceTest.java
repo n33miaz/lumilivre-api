@@ -4,8 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.when;
 
+import java.time.Clock;
+import java.time.Instant;
 import java.time.OffsetDateTime;
-import java.util.List;
+import java.time.ZoneOffset;
 
 import br.com.lumilivre.api.enums.LoanRequestStatus;
 import br.com.lumilivre.api.enums.LoanStatus;
@@ -25,6 +27,10 @@ import org.mockito.junit.jupiter.MockitoExtension;
 @ExtendWith(MockitoExtension.class)
 class BusinessMetricsServiceTest {
 
+    /** 22:00 de 24 de marco em Sao Paulo, ja dia 25 em UTC. */
+    private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-03-25T01:00:00Z"), ZoneOffset.UTC);
+    private static final OffsetDateTime START_OF_DAY = OffsetDateTime.parse("2026-03-24T00:00:00-03:00");
+
     @Mock
     private LoanRepository loanRepository;
 
@@ -40,8 +46,8 @@ class BusinessMetricsServiceTest {
     @Test
     void registerGaugesPublishesCurrentRepositoryValues() {
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
-        when(loanRepository.countByStatusIn(List.of(LoanStatus.ACTIVE))).thenReturn(4L);
-        when(loanRepository.countByStatusIn(List.of(LoanStatus.OVERDUE))).thenReturn(1L);
+        when(loanRepository.countByStatusAndDueAtGreaterThanEqual(LoanStatus.ACTIVE, START_OF_DAY)).thenReturn(4L);
+        when(loanRepository.countOverdue(START_OF_DAY)).thenReturn(1L);
         when(loanRequestRepository.countByStatus(LoanRequestStatus.PENDING)).thenReturn(2L);
         when(loanRepository.avgReturnDays()).thenReturn(6.5);
         when(reservationRepository.countByStatus(ReservationStatus.WAITING)).thenReturn(3L);
@@ -74,24 +80,24 @@ class BusinessMetricsServiceTest {
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
         when(outboxEventRepository.countByStatus(EventStatus.PENDING)).thenReturn(7L);
         when(outboxEventRepository.countByStatus(EventStatus.FAILED)).thenReturn(2L);
+        when(outboxEventRepository.countByStatusAndRetryCountGreaterThan(EventStatus.DEAD_LETTER, 0)).thenReturn(3L);
 
         newService(registry).registerGauges();
 
         assertThat(registry.get("outbox.pending").gauge().value()).isEqualTo(7.0);
-        assertThat(registry.get("outbox.failed").gauge().value()).isEqualTo(2.0);
+        assertThat(registry.get("outbox.failed").gauge().value()).isEqualTo(5.0);
     }
 
     @Test
     void oldestPendingAgeMeasuresHowLongTheQueueHasBeenStuck() {
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
         when(outboxEventRepository.findOldestCreatedAtByStatus(EventStatus.PENDING))
-                .thenReturn(OffsetDateTime.now().minusMinutes(10));
+                .thenReturn(OffsetDateTime.now(CLOCK).minusMinutes(10));
 
         newService(registry).registerGauges();
 
-        // Aproximação: o teste mede o intervalo em execução, não um instante fixo.
         assertThat(registry.get("outbox.oldest_pending_age_seconds").gauge().value())
-                .isBetween(590.0, 610.0);
+                .isEqualTo(600.0);
     }
 
     @Test
@@ -112,8 +118,9 @@ class BusinessMetricsServiceTest {
      */
     @BeforeEach
     void defaultCounts() {
-        lenient().when(loanRepository.countByStatusIn(List.of(LoanStatus.ACTIVE))).thenReturn(0L);
-        lenient().when(loanRepository.countByStatusIn(List.of(LoanStatus.OVERDUE))).thenReturn(0L);
+        lenient().when(loanRepository.countByStatusAndDueAtGreaterThanEqual(LoanStatus.ACTIVE, START_OF_DAY))
+                .thenReturn(0L);
+        lenient().when(loanRepository.countOverdue(START_OF_DAY)).thenReturn(0L);
         lenient().when(loanRequestRepository.countByStatus(LoanRequestStatus.PENDING)).thenReturn(0L);
         lenient().when(loanRepository.avgReturnDays()).thenReturn(0.0);
         lenient().when(reservationRepository.countByStatus(ReservationStatus.WAITING)).thenReturn(0L);
@@ -125,6 +132,6 @@ class BusinessMetricsServiceTest {
 
     private BusinessMetricsService newService(SimpleMeterRegistry registry) {
         return new BusinessMetricsService(registry, loanRepository, loanRequestRepository,
-                reservationRepository, outboxEventRepository);
+                reservationRepository, outboxEventRepository, CLOCK);
     }
 }

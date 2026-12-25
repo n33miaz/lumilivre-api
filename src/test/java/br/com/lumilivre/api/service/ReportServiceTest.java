@@ -111,8 +111,8 @@ class ReportServiceTest {
 
         assertPdf(out);
         verify(loanRepository).findForReport(
-                any(),
-                any(),
+                eq(OffsetDateTime.parse("2026-05-01T00:00:00-03:00")),
+                eq(OffsetDateTime.parse("2026-05-31T23:59:59.999999-03:00")),
                 eq(LoanStatus.ACTIVE),
                 eq("%2025001%"),
                 eq(1),

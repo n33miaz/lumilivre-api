@@ -2,7 +2,6 @@ package br.com.lumilivre.api.service;
 
 import java.time.Clock;
 import java.time.Duration;
-import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Locale;
@@ -75,9 +74,16 @@ public class OutboxPublisherService {
      */
     @Transactional(propagation = Propagation.MANDATORY)
     public void publishToReader(EventType type, Reader reader, String subject, String body, Locale locale) {
+        publishToReader(type, reader, subject, body, locale, OffsetDateTime.now(clock));
+    }
+
+    /** Para um texto que fala de um dia: {@code createdAt} é o instante em que ele valia. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void publishToReader(EventType type, Reader reader, String subject, String body, Locale locale,
+            OffsetDateTime createdAt) {
         outboxRepository.flush();
         jdbc.queryForList("SELECT email FROM reader WHERE id = ? FOR KEY SHARE", String.class, reader.getId())
-                .forEach(email -> publish(type, email, subject, body, locale));
+                .forEach(email -> store(type, email, subject, body, locale, createdAt));
     }
 
     /**
@@ -90,6 +96,11 @@ public class OutboxPublisherService {
      */
     @Transactional
     public void publish(EventType type, String recipientEmail, String subject, String body, Locale locale) {
+        store(type, recipientEmail, subject, body, locale, OffsetDateTime.now(clock));
+    }
+
+    private void store(EventType type, String recipientEmail, String subject, String body, Locale locale,
+            OffsetDateTime createdAt) {
         if (recipientEmail == null || recipientEmail.isBlank()) {
             log.debug("Outbox event skipped, recipient has no e-mail: type={}", type);
             return;
@@ -99,7 +110,7 @@ public class OutboxPublisherService {
                 .recipientEmail(recipientEmail)
                 .subject(subject)
                 .body(body)
-                .createdAt(OffsetDateTime.now(clock))
+                .createdAt(createdAt)
                 .locale(locale != null ? locale.toLanguageTag() : DEFAULT_LOCALE.toLanguageTag())
                 .build();
         outboxRepository.save(event);
@@ -160,13 +171,10 @@ public class OutboxPublisherService {
     private static boolean isStale(OutboxEvent event, OffsetDateTime now) {
         return switch (event.getEventType()) {
             case PASSWORD_RESET -> !event.getCreatedAt().plusMinutes(AuthService.TOKEN_TTL_MINUTES).isAfter(now);
-            case LOAN_REMINDER -> libraryDay(event.getCreatedAt()).isBefore(libraryDay(now));
+            case LOAN_REMINDER -> PenaltyPolicy.libraryDay(event.getCreatedAt())
+                    .isBefore(PenaltyPolicy.libraryDay(now));
             default -> false;
         };
-    }
-
-    private static LocalDate libraryDay(OffsetDateTime instant) {
-        return instant.atZoneSameInstant(PenaltyPolicy.LIBRARY_ZONE).toLocalDate();
     }
 
     /**

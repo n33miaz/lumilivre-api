@@ -30,6 +30,8 @@ public interface OutboxEventRepository extends JpaRepository<OutboxEvent, Long> 
 
     long countByStatus(EventStatus status);
 
+    long countByStatusAndRetryCountGreaterThan(EventStatus status, int retryCount);
+
     /**
      * Idade do evento pendente mais antigo. Só a contagem não distingue "cinco
      * eventos criados agora" de "cinco eventos parados há três dias" — e é a
