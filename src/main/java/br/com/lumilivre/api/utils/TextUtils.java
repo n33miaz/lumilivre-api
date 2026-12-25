@@ -2,6 +2,8 @@ package br.com.lumilivre.api.utils;
 
 import java.util.Locale;
 
+import br.com.lumilivre.api.exception.custom.BusinessRuleException;
+
 public final class TextUtils {
 
     private TextUtils() {
@@ -18,7 +20,7 @@ public final class TextUtils {
     /**
      * Antes do banco, que só aceita duas letras maiúsculas e responderia com um erro 500.
      *
-     * @throws IllegalArgumentException quando o valor informado não tem duas letras
+     * @throws BusinessRuleException quando o valor informado não tem duas letras
      */
     public static String stateCode(String value) {
         String code = blankToNull(value);
@@ -27,7 +29,7 @@ public final class TextUtils {
         }
         code = code.toUpperCase(Locale.ROOT);
         if (!code.matches("[A-Z]{2}")) {
-            throw new IllegalArgumentException("stateCode must have two letters");
+            throw BusinessRuleException.ofKey("reader.form.error.state-code.invalid", value);
         }
         return code;
     }

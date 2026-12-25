@@ -1,12 +1,14 @@
 package br.com.lumilivre.api.utils;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
+import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
+
+import br.com.lumilivre.api.exception.custom.BusinessRuleException;
 
 class TextUtilsTest {
 
@@ -31,6 +33,10 @@ class TextUtilsTest {
     @ParameterizedTest
     @ValueSource(strings = {"S", "SPX", "S1", "Somewhere"})
     void anotherStateCodeIsRefused(String value) {
-        assertThatIllegalArgumentException().isThrownBy(() -> TextUtils.stateCode(value));
+        assertThatExceptionOfType(BusinessRuleException.class).isThrownBy(() -> TextUtils.stateCode(value))
+                .satisfies(error -> {
+                    assertThat(error.getMessageKey()).isEqualTo("reader.form.error.state-code.invalid");
+                    assertThat(error.getMessageArgs()).containsExactly(value);
+                });
     }
 }

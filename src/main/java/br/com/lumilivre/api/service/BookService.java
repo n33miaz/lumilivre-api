@@ -3,7 +3,12 @@ package br.com.lumilivre.api.service;
 import static br.com.lumilivre.api.config.CacheNames.BOOK_COUNT;
 import static br.com.lumilivre.api.config.CacheNames.BOOK_DETAIL;
 import static br.com.lumilivre.api.config.CacheNames.MOBILE_CATALOG;
+import static br.com.lumilivre.api.utils.TextUtils.blankToNull;
 
+import java.lang.annotation.ElementType;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.lang.annotation.Target;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -105,6 +110,13 @@ public class BookService {
             "rating", "rating",
             "publicationDate", "publicationDate",
             "id", "id");
+
+    /** Os caches que mostram livros: a edição, a remoção e a importação limpam a mesma lista. */
+    @Target(ElementType.METHOD)
+    @Retention(RetentionPolicy.RUNTIME)
+    @CacheEvict(cacheNames = {MOBILE_CATALOG, BOOK_DETAIL, BOOK_COUNT}, allEntries = true)
+    private @interface EvictBookCaches {
+    }
 
     private final BookCopyRepository bookCopyRepository;
     private final BookRepository bookRepository;
@@ -305,6 +317,8 @@ public class BookService {
             @CacheEvict(value = BOOK_COUNT, allEntries = true)
     })
     public Book cadastrar(BookRequest request, MultipartFile file) {
+        // Como será gravado, para que a consulta ache o mesmo ISBN do índice único.
+        request.setIsbn(blankToNull(request.getIsbn()));
         if (isNaoVazio(request.getIsbn()) && bookRepository.findByIsbn(request.getIsbn()).isPresent()) {
             throw BusinessRuleException.ofKey("book.isbn.already-exists");
         }
@@ -328,11 +342,10 @@ public class BookService {
 
     @Auditable(action = "BOOK_UPDATED", targetParam = "#id")
     @Transactional
-    @Caching(evict = {
-            @CacheEvict(value = MOBILE_CATALOG, allEntries = true),
-            @CacheEvict(value = BOOK_DETAIL, key = "#id")
-    })
+    @EvictBookCaches
     public Book atualizar(UUID id, BookRequest request, MultipartFile file) {
+        // Como será gravado, para que a consulta ache o mesmo ISBN do índice único.
+        request.setIsbn(blankToNull(request.getIsbn()));
         Book bookToUpdate = bookRepository.findById(id)
                 .orElseThrow(() -> ResourceNotFoundException.ofKey("book.not-found-for-id", id));
 
@@ -366,17 +379,19 @@ public class BookService {
 
     @Auditable(action = "BOOK_DELETED", targetParam = "#id")
     @Transactional
-    @Caching(evict = {
-            @CacheEvict(value = MOBILE_CATALOG, allEntries = true),
-            @CacheEvict(value = BOOK_DETAIL, key = "#id"),
-            @CacheEvict(value = BOOK_COUNT, allEntries = true)
-    })
+    @EvictBookCaches
     public void excluirLivroComExemplares(UUID id) {
         if (!bookRepository.existsById(id)) {
             throw ResourceNotFoundException.ofKey("book.not-found");
         }
         bookCopyRepository.deleteAllByBook_Id(id);
         bookRepository.deleteById(id);
+    }
+
+    /** Para a importação, que grava direto nos repositórios: chamar depois do commit. */
+    @EvictBookCaches
+    public void limparCaches() {
+        log.debug("Caches de livros limpos");
     }
 
     private void preencherDadosExternos(BookRequest request) {
@@ -411,21 +426,26 @@ public class BookService {
 
     private void validarCampos(BookRequest request) {
         if (isVazio(request.getTitle())) throw BusinessRuleException.ofKey("book.form.title.required");
-        if (request.getPublicationDate() != null && request.getPublicationDate().isAfter(LocalDate.now()))
-            throw BusinessRuleException.ofKey("book.form.publication-date.future-not-allowed");
+        validarDataLancamento(request.getPublicationDate());
         if (isVazio(request.getPublisher())) throw BusinessRuleException.ofKey("book.form.publisher.required");
         if (isVazio(request.getAuthor())) throw BusinessRuleException.ofKey("book.form.author.required");
     }
 
+    /** A mesma regra para o formulário e para a planilha. */
+    static void validarDataLancamento(LocalDate data) {
+        if (data != null && data.isAfter(LocalDate.now()))
+            throw BusinessRuleException.ofKey("book.form.publication-date.future-not-allowed");
+    }
+
     private Book montarLivro(Book book, BookRequest request, MultipartFile file) {
-        book.setIsbn(request.getIsbn());
+        book.setIsbn(blankToNull(request.getIsbn()));
         book.setTitle(request.getTitle());
         book.setPublicationDate(request.getPublicationDate());
         book.setPageCount(request.getPageCount());
         book.setPublisher(request.getPublisher());
-        book.setEdition(request.getEdition());
+        book.setEdition(blankToNull(request.getEdition()));
         book.setVolume(request.getVolume());
-        book.setSynopsis(request.getSynopsis());
+        book.setSynopsis(blankToNull(request.getSynopsis()));
         book.setAuthor(request.getAuthor());
         book.setRating(request.getRating() != null ? request.getRating() : 4.6);
 
@@ -464,7 +484,7 @@ public class BookService {
                 throw BusinessRuleException.ofKey("book.cover.upload-failed");
             }
         } else if (isNaoVazio(request.getCoverUrl())) {
-            book.setCoverUrl(request.getCoverUrl());
+            book.setCoverUrl(blankToNull(request.getCoverUrl()));
         }
 
         return book;

@@ -4,8 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -40,6 +42,7 @@ import br.com.lumilivre.api.repository.CourseRepository;
 import br.com.lumilivre.api.repository.DeweyClassificationRepository;
 import br.com.lumilivre.api.repository.ReaderRepository;
 import br.com.lumilivre.api.repository.StudyShiftRepository;
+import jakarta.validation.Validation;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
@@ -49,6 +52,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.mock.web.MockMultipartFile;
@@ -89,6 +93,12 @@ class ImportServiceTest {
 
     @Mock
     private SettingsService settingsService;
+
+    @Mock
+    private BookService bookService;
+
+    @Mock
+    private ReaderService readerService;
 
     @Captor
     private ArgumentCaptor<List<Reader>> readersCaptor;
@@ -267,6 +277,72 @@ class ImportServiceTest {
         assertThat(summary).contains("import.error.course.invalid");
     }
 
+    /** Uma vez por importação, depois do último lote. */
+    @Test
+    void importOfSeveralBatchesClearsTheBookCachesOnce() throws Exception {
+        UUID bookId = UUID.randomUUID();
+        when(bookRepository.findById(bookId)).thenReturn(Optional.of(Book.builder().id(bookId).build()));
+
+        service().importar("exemplar", xlsx("copies", sheet -> {
+            header(sheet, "tombo", "livro_id", "localizacao_fisica", "status_livro");
+            for (int i = 1; i <= 51; i++) {
+                row(sheet, i, "T" + i, bookId.toString(), "A-01", "");
+            }
+        }), Locale.US);
+
+        InOrder order = inOrder(bookCopyRepository, bookService);
+        order.verify(bookCopyRepository, times(2)).saveAll(any());
+        order.verify(bookService).limparCaches();
+        verify(bookService, times(1)).limparCaches();
+    }
+
+    @Test
+    void importWithoutAcceptedRowsClearsNoCache() throws Exception {
+        service().importar("exemplar", xlsx("copies", sheet -> {
+            header(sheet, "tombo", "livro_id", "localizacao_fisica", "status_livro");
+            row(sheet, 1, "T1", "not-an-id", "A-01", "");
+        }), Locale.US);
+
+        verify(bookService, never()).limparCaches();
+    }
+
+    /** O sinal e a casa decimal de um número não são pontuação: sem eles, o valor seria outro. */
+    @Test
+    void importRefusesASignedOrFractionalNumberAsAnIdentifier() throws Exception {
+        when(settingsService.getLibraryType()).thenReturn(LibraryType.STANDARD);
+
+        String summary = service().importar("leitor", xlsx("readers", sheet -> {
+            readerHeader(sheet);
+            row(sheet, 1, "10001", "Ada Lovelace", -11111111111d, "", "", "", "", "", "", "", "", "", "", "", "", "");
+            row(sheet, 2, "10002", "Ada Lovelace", 123456789.12, "", "", "", "", "", "", "", "", "", "", "", "", "");
+        }), Locale.US);
+
+        verify(readerRepository, never()).saveAll(any());
+        assertThat(summary).contains("import.error.value.invalid [cpf, -11111111111]")
+                .contains("import.error.value.invalid [cpf, 123456789.12]");
+    }
+
+    @Test
+    void importHashesNoPasswordForARepeatedRow() throws Exception {
+        when(settingsService.getLibraryType()).thenReturn(LibraryType.STANDARD);
+
+        service().importar("leitor", xlsx("readers", sheet -> {
+            readerHeader(sheet);
+            for (int i = 1; i <= 2; i++) {
+                row(sheet, i, "10001", "Ada Lovelace", "", "", "ada@example.test", "", "", "", "", "", "", "", "",
+                        "", "", "");
+            }
+        }), Locale.US);
+
+        verify(passwordEncoder, times(1)).encode("10001");
+    }
+
+    private static void readerHeader(Sheet sheet) {
+        header(sheet, "matricula", "nome_completo", "cpf", "celular", "email", "data_nascimento", "cep",
+                "logradouro", "bairro", "localidade", "uf", "numero_casa", "complemento", "curso_id", "turno_id",
+                "modulo_id");
+    }
+
     private ImportService service() {
         return new ImportService(
                 readerRepository,
@@ -279,7 +355,10 @@ class ImportServiceTest {
                 deweyClassificationRepository,
                 passwordEncoder,
                 messages,
-                settingsService);
+                settingsService,
+                bookService,
+                readerService,
+                Validation.buildDefaultValidatorFactory().getValidator());
     }
 
     private static MockMultipartFile xlsx(String name, Consumer<Sheet> writer) throws Exception {

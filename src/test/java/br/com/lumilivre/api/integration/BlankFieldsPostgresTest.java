@@ -2,7 +2,6 @@ package br.com.lumilivre.api.integration;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
-import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.assertj.core.api.Assertions.assertThatRuntimeException;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
@@ -193,11 +192,13 @@ class BlankFieldsPostgresTest {
         assertThat(reader.getStateCode()).isEqualTo("SP");
     }
 
-    /** IllegalArgumentException sai como 400; a restrição do banco sairia como 500. */
+    /** A regra de negócio sai como 400; a restrição do banco sairia como 500. */
     @Test
     void aStateThatIsNotATwoLetterCodeIsRefused() {
-        assertThatIllegalArgumentException().isThrownBy(
-                () -> readerService.cadastrar(typedAddress("10001").stateCode("Somewhere").build()));
+        assertThatExceptionOfType(BusinessRuleException.class)
+                .isThrownBy(() -> readerService.cadastrar(typedAddress("10001").stateCode("Somewhere").build()))
+                .satisfies(error -> assertThat(error.getMessageKey())
+                        .isEqualTo("reader.form.error.state-code.invalid"));
     }
 
     @ParameterizedTest
@@ -488,12 +489,12 @@ class BlankFieldsPostgresTest {
         assertThat(readerRepository.findAllMatriculas()).containsExactlyInAnyOrder("10000", "10003", "10005");
     }
 
-    /** O que só o banco recusa também não derruba o lote, e o texto dele não chega à resposta. */
+    /** O que só o banco recusa, como o caractere nulo, também não derruba o lote, e o texto dele não chega à resposta. */
     @Test
     void aReaderRefusedByTheDatabaseIsAnErrorOfItsRowOnly() throws Exception {
         String summary = importService.importar("leitor", sheet(READER_HEADER,
                 readerRow("10001", "", "ada@example.test"),
-                readerRow("10002", "123", "grace@example.test"),
+                new String[] {"10002", "Grace_x0000_Hopper", "", "", "grace@example.test"},
                 readerRow("10003", "", "mary@example.test")), Locale.US);
 
         assertThat(readerRepository.findAllMatriculas()).containsExactlyInAnyOrder("10001", "10003");
@@ -505,7 +506,7 @@ class BlankFieldsPostgresTest {
     void aBookRefusedByTheDatabaseIsAnErrorOfItsRowOnly() throws Exception {
         String summary = importService.importar("livro", sheet(BOOK_HEADER,
                 bookRow("9780000000001", "First"),
-                bookRow("9780000000002-longer-than-the-column", "Second"),
+                bookRow("9780000000002", "Sec_x0000_ond"),
                 bookRow("9780000000003", "Third")), Locale.US);
 
         assertThat(bookRepository.findAll()).extracting(Book::getTitle).containsExactlyInAnyOrder("First", "Third");
@@ -518,7 +519,7 @@ class BlankFieldsPostgresTest {
 
         String summary = importService.importar("exemplar", sheet(COPY_HEADER,
                 new String[] {"C2", book, "A-01"},
-                new String[] {"C3-longer-than-the-column", book, "A-01"},
+                new String[] {"C3", book, "A_x0000_01"},
                 new String[] {"C4", book, "A-01"}), Locale.US);
 
         assertThat(copyCodes()).containsExactly("C1", "C2", "C4");
