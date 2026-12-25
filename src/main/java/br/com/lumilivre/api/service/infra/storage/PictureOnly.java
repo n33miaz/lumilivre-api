@@ -22,10 +22,15 @@ final class PictureOnly {
     private static final int IMAGE_SEEN = 0x100;
     private static final int ORIENTATION_TAG = 0x0112;
     private static final int TYPE_SHORT = 3;
+    /** O segmento EXIF que leva só a orientação, com o marcador. */
+    private static final int ORIENTATION_SEGMENT = 36;
 
     private final byte[] in;
-    /** Nunca passa do tamanho da entrada: o que se grava ocupa no máximo o que saiu. */
-    private final byte[] out;
+    /**
+     * Do tamanho da entrada: o que se grava ocupa no máximo o que saiu. A exceção é
+     * o EXIF da orientação, que aumenta este espaço quando não cabe no lugar do original.
+     */
+    private byte[] out;
     private int read;
     private int written;
 
@@ -75,7 +80,7 @@ final class PictureOnly {
 
             if (marker == 0xE1 && !exifSeen && matches(in, read + 4, "Exif\0\0")) {
                 exifSeen = true;
-                writeOrientation(orientation(read + 10, size - 10));
+                writeOrientation(orientation(read + 10, size - 10), size);
                 read += size;
             } else if (marker == 0xE0 && matches(in, read + 4, "JFIF\0")) {
                 // Os dois últimos campos são o tamanho da miniatura, que fica de fora.
@@ -173,8 +178,8 @@ final class PictureOnly {
             return 1;
         }
         int entries = tiff.getShort(directory) & 0xFFFF;
-        // Cada entrada tem 12 bytes, e o diretório acaba com um endereço de 4.
-        int readable = Math.min(entries, (size - directory - 6) / 12);
+        // Cada entrada tem 12 bytes. O endereço de 4 que vem depois da última pode faltar.
+        int readable = Math.min(entries, (size - directory - 2) / 12);
         for (int i = 0; i < readable; i++) {
             int entry = directory + 2 + i * 12;
             if (tiff.getShort(entry) == ORIENTATION_TAG) {
@@ -185,13 +190,19 @@ final class PictureOnly {
         return 1;
     }
 
-    /** Sem ela, a foto de um telefone apareceria deitada. Ocupa no máximo o EXIF de onde saiu. */
-    private void writeOrientation(int orientation) {
+    /**
+     * Sem ela, a foto de um telefone apareceria deitada. O EXIF gravado é sempre completo,
+     * então passa do original, de {@code replaced} bytes, quando este não tem o endereço final.
+     */
+    private void writeOrientation(int orientation, int replaced) {
         if (orientation == 1) {
             return;
         }
+        if (replaced < ORIENTATION_SEGMENT) {
+            out = Arrays.copyOf(out, out.length + ORIENTATION_SEGMENT - replaced);
+        }
         ByteBuffer exif = ByteBuffer.wrap(out, written, out.length - written);
-        exif.putShort((short) 0xFFE1).putShort((short) 34);
+        exif.putShort((short) 0xFFE1).putShort((short) (ORIENTATION_SEGMENT - 2));
         exif.put("Exif\0\0MM\0*".getBytes(StandardCharsets.ISO_8859_1)).putInt(8);
         exif.putShort((short) 1);
         exif.putShort((short) ORIENTATION_TAG).putShort((short) TYPE_SHORT).putInt(1);

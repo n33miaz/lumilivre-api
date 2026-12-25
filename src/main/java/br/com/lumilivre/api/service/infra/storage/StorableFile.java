@@ -2,6 +2,8 @@ package br.com.lumilivre.api.service.infra.storage;
 
 import java.io.IOException;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.web.multipart.MultipartFile;
 
 /**
@@ -10,8 +12,24 @@ import org.springframework.web.multipart.MultipartFile;
  */
 record StorableFile(byte[] content, String contentType) {
 
-    /** @throws StorageException com o motivo, quando o arquivo é recusado. */
+    private static final Logger log = LoggerFactory.getLogger(StorableFile.class);
+
+    /**
+     * O motivo da recusa vai para o log aqui, para valer com qualquer chamador. Só o
+     * bucket e o motivo: o nome e o conteúdo do arquivo podem identificar uma pessoa.
+     *
+     * @throws StorageException com o motivo, quando o arquivo é recusado.
+     */
     static StorableFile of(MultipartFile file, StorageBucket bucket) {
+        try {
+            return check(file, bucket);
+        } catch (StorageException e) {
+            log.warn("File refused: bucket={}, reason={}", bucket, e.getMessage());
+            throw e;
+        }
+    }
+
+    private static StorableFile check(MultipartFile file, StorageBucket bucket) {
         if (file == null || file.isEmpty()) {
             throw new StorageException("The file is empty.");
         }
