@@ -10,6 +10,8 @@ import br.com.lumilivre.api.exception.custom.BusinessRuleException;
 import br.com.lumilivre.api.exception.custom.MessageKeyedException;
 import br.com.lumilivre.api.exception.custom.ResourceNotFoundException;
 import lombok.RequiredArgsConstructor;
+import org.apache.tomcat.util.http.fileupload.FileUploadException;
+import org.apache.tomcat.util.http.fileupload.MultipartStream.MalformedStreamException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -17,8 +19,12 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.dao.PessimisticLockingFailureException;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.jdbc.UncategorizedSQLException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.DisabledException;
@@ -31,6 +37,7 @@ import org.springframework.web.bind.annotation.ControllerAdvice;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.multipart.MultipartException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.sql.SQLException;
@@ -295,6 +302,13 @@ public class GlobalExceptionHandler {
             messages.resolve("error.access-denied.message", locale), locale, request);
     }
 
+    /** Corpo que não dá para ler (JSON quebrado, data ou enum inválido, corpo vazio): 400, nunca 500. */
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<ErrorResponse> handleUnreadableBody(
+            HttpMessageNotReadableException ex, Locale locale, WebRequest request) {
+        return refusedRequest(ex, HttpStatus.BAD_REQUEST, HttpHeaders.EMPTY, locale, request);
+    }
+
     /**
      * Ultimo recurso: 500 com mensagem generica e o stack trace no logger.
      *
@@ -302,10 +316,20 @@ public class GlobalExceptionHandler {
      * fora do appender, sem nivel, sem timestamp e, o que mais importa, sem o
      * correlationId. Sem ele nao havia como ligar o 500 que o usuario viu ao
      * stack trace no log.
+     *
+     * <p>Antes disso, o pedido que o Spring MVC recusa sai com o 4xx e os cabeçalhos
+     * que a própria exceção carrega; um 5xx do framework segue como 500.
      */
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ErrorResponse> handleGlobal(
             Exception ex, Locale locale, WebRequest request) {
+        if (ex instanceof org.springframework.web.ErrorResponse refused
+                && refused.getStatusCode().is4xxClientError()) {
+            return refusedRequest(ex, refused.getStatusCode(), refused.getHeaders(), locale, request);
+        }
+        if (ex instanceof MultipartException upload && isMalformedUpload(upload)) {
+            return refusedRequest(ex, HttpStatus.BAD_REQUEST, HttpHeaders.EMPTY, locale, request);
+        }
         log.error("Erro nao tratado em {} [correlationId={}]",
             extractPath(request), MDC.get("correlationId"), ex);
         return errorResponse(HttpStatus.INTERNAL_SERVER_ERROR,
@@ -313,8 +337,28 @@ public class GlobalExceptionHandler {
             messages.resolve("error.internal.message", locale), locale, request);
     }
 
+    /** Sem causa, o pedido não é multipart; falha de disco ao guardar o envio continua sendo do servidor. */
+    private static boolean isMalformedUpload(MultipartException ex) {
+        Throwable root = ex.getRootCause();
+        return root == null || root instanceof FileUploadException || root instanceof MalformedStreamException;
+    }
+
+    /** O texto da exceção cita classes, campos e valores: não vai para a resposta nem para o log. */
+    private ResponseEntity<ErrorResponse> refusedRequest(
+            Exception ex, HttpStatusCode status, HttpHeaders headers, Locale locale, WebRequest request) {
+        log.warn("Pedido recusado em {} [correlationId={}, status={}]: {}",
+            extractPath(request), MDC.get("correlationId"), status.value(), ex.getClass().getSimpleName());
+        // Tipo fixo: num 406 o Accept do pedido não aceitaria nem o corpo do erro.
+        return ResponseEntity.status(status)
+            .headers(headers)
+            .header("Content-Language", locale.toLanguageTag())
+            .contentType(MediaType.APPLICATION_JSON)
+            .body(errorResponse(status, messages.resolve("error.invalid-request.title", locale),
+                messages.resolve("error.invalid-request.message", locale), locale, request).getBody());
+    }
+
     private ResponseEntity<ErrorResponse> errorResponse(
-            HttpStatus status, String error, String message, Locale locale, WebRequest request) {
+            HttpStatusCode status, String error, String message, Locale locale, WebRequest request) {
         ErrorResponse body = ErrorResponse.builder()
             .status(status.value())
             .error(error)
