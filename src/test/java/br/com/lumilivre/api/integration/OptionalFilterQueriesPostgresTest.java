@@ -683,12 +683,11 @@ class OptionalFilterQueriesPostgresTest {
      * Uma pagina de interesses tem de custar uma consulta de dados, e nao uma por
      * livro.
      *
-     * <p>O log de SQL do Postgres mostrou o N+1 de verdade aqui: {@code Book}
-     * tem {@code deweyClassification} como {@code @ManyToOne}, cujo default no
-     * JPA e EAGER, entao cada livro da pagina disparava um
-     * {@code select ... from dewey_classification} proprio. O remedio foi trazer
-     * o CDD no mesmo fetch; este teste e o que impede alguem de remover o
-     * {@code LEFT JOIN FETCH} sem nada quebrar.
+     * <p>O log de SQL do Postgres mostrou o N+1 de verdade aqui: enquanto
+     * {@code Book.deweyClassification} era EAGER, o default do {@code @ManyToOne},
+     * cada livro da pagina disparava um {@code select ... from dewey_classification}
+     * proprio. A relacao agora e LAZY e o card nao usa o CDD; o teto das outras
+     * rotas esta em {@link RelationQueriesPostgresTest}.
      */
     @Test
     void aPageOfInterestsCostsOneQueryAndNotOnePerBook() {

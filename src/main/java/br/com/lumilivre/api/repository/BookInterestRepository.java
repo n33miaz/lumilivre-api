@@ -33,13 +33,8 @@ public interface BookInterestRepository extends JpaRepository<BookInterest, UUID
      * precisa de título, autor e capa: sem ele seriam N selects para uma página
      * de N interesses.
      *
-     * <p>O {@code LEFT JOIN FETCH} da classificação CDD não é excesso de zelo, é
-     * o N+1 de verdade: {@code Book.deweyClassification} é um
-     * {@code @ManyToOne} e o default do JPA é EAGER, então cada livro trazido
-     * disparava um {@code select ... from dewey_classification} próprio — foi o
-     * que apareceu no log de SQL do Postgres, dois selects extras para dois
-     * interesses, vinte para uma página cheia. O card nem usa o CDD; o remédio é
-     * trazê-lo no mesmo round-trip, como o {@code findByIdWithDetails} já faz.
+     * <p>A classificação CDD fica de fora: o card não a usa e
+     * {@code Book.deweyClassification} é LAZY.
      *
      * <p>Ordena pelos mais recentes e desempata por id — {@code created_at} tem
      * empate real (marcar vários livros na mesma tela cai no mesmo instante em
@@ -48,7 +43,6 @@ public interface BookInterestRepository extends JpaRepository<BookInterest, UUID
     @Query(value = """
             SELECT i FROM BookInterest i
             JOIN FETCH i.book b
-            LEFT JOIN FETCH b.deweyClassification
             WHERE i.reader.id = :readerId
             ORDER BY i.createdAt DESC, i.id DESC
             """,

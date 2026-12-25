@@ -15,6 +15,7 @@ import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
+import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
@@ -60,9 +61,10 @@ public class Book {
     @Column(name = "page_count")
     private Integer pageCount;
 
-    @ManyToOne
+    @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "dewey_code")
     @ToString.Exclude
+    @EqualsAndHashCode.Exclude
     private DeweyClassification deweyClassification;
 
     @NotNull
