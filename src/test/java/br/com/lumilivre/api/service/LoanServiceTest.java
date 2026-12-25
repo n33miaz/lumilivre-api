@@ -37,6 +37,8 @@ import org.springframework.data.domain.Sort;
 import br.com.lumilivre.api.config.MessageResolver;
 import br.com.lumilivre.api.domain.policy.BookAvailabilityPolicy.BookAvailabilityViolationException;
 import br.com.lumilivre.api.domain.policy.LoanPolicy.LoanPolicyViolationException;
+import br.com.lumilivre.api.dto.loan.ActiveLoanItem;
+import br.com.lumilivre.api.dto.loan.LoanListItem;
 import br.com.lumilivre.api.dto.loan.LoanRequest;
 import br.com.lumilivre.api.enums.BookCopyStatus;
 import br.com.lumilivre.api.enums.LoanStatus;
@@ -523,6 +525,94 @@ class LoanServiceTest {
         assertThat(summary.overdue()).isEqualTo(8L);
         assertThat(summary.dueToday()).isEqualTo(7L);
         assertThat(summary.completed()).isEqualTo(112L);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            // 23:59:59 do dia do vencimento e 00:00 do seguinte em Sao Paulo
+            "2026-03-25T02:59:59Z, ACTIVE",
+            "2026-03-25T03:00:00Z, OVERDUE"
+    })
+    void cadastrarStoresTheStatusOfTheLibraryDay(Instant now, LoanStatus expected) {
+        clock.set(now);
+        lendable(reader());
+
+        LoanRequest request = request();
+        request.setBorrowedAt(OffsetDateTime.parse("2026-03-10T09:00:00-03:00"));
+        request.setDueAt(OffsetDateTime.parse("2026-03-24T09:00:00-03:00"));
+
+        assertThat(service.cadastrar(request).getStatus()).isEqualTo(expected);
+    }
+
+    @Test
+    void cadastrarEndsThePenaltyByTheInjectedClock() {
+        OffsetDateTime penaltyEnd = OffsetDateTime.now().plusDays(10);
+        clock.set(penaltyEnd.plusSeconds(1).toInstant());
+        Reader reader = reader();
+        reader.setPenaltyCode(PenaltyCode.WARNING);
+        reader.setPenaltyExpiresAt(penaltyEnd);
+        lendable(reader);
+
+        service.cadastrar(request());
+
+        assertThat(reader.getPenaltyCode()).isNull();
+        assertThat(reader.getPenaltyExpiresAt()).isNull();
+    }
+
+    @Test
+    void concluirEmprestimoReturnsAndSuspendsByTheInjectedClock() {
+        OffsetDateTime now = OffsetDateTime.parse("2026-03-24T13:00:00Z");
+        clock.set(now.toInstant());
+
+        Loan loan = returned(now.minusDays(2), reader());
+
+        assertThat(loan.getReturnedAt()).isEqualTo(now);
+        assertThat(loan.getPenaltyCode()).isEqualTo(PenaltyCode.WARNING);
+        assertThat(loan.getReader().getPenaltyExpiresAt()).isEqualTo(now.plusDays(7));
+    }
+
+    @Test
+    void theFilterAndTheStatusShownUseTheSameDayWhenMidnightPasses() {
+        LoanListItem dueToday = itemReadJustBeforeMidnight();
+        when(loanRepository.searchAdvancedListItems(
+                eq("ACTIVE"), any(), any(), any(), any(), any(), any(), any(),
+                eq(OffsetDateTime.parse("2026-03-24T00:00:00-03:00")), any()))
+                .thenAnswer(query -> {
+                    clock.set(Instant.parse("2026-03-25T03:00:00Z"));
+                    return new PageImpl<>(List.of(dueToday));
+                });
+
+        assertThat(service.buscarAvancadoV2(LoanStatus.ACTIVE, null, null, null, null, null, (String) null,
+                PageRequest.of(0, 20)))
+                .extracting(LoanListItem::status).containsExactly(LoanStatus.ACTIVE);
+    }
+
+    @Test
+    void theOverdueListReadsTheDayOnlyOnce() {
+        LoanListItem dueToday = itemReadJustBeforeMidnight();
+        when(loanRepository.findOverdueItems(OffsetDateTime.parse("2026-03-24T00:00:00-03:00")))
+                .thenAnswer(query -> {
+                    clock.set(Instant.parse("2026-03-25T03:00:00Z"));
+                    return List.of(dueToday);
+                });
+
+        // O item ainda nao venceu no dia da consulta: so um segundo dia o mostraria atrasado.
+        assertThat(service.buscarApenasAtrasadosV2())
+                .extracting(ActiveLoanItem::status).containsExactly(LoanStatus.ACTIVE);
+    }
+
+    private LoanListItem itemReadJustBeforeMidnight() {
+        clock.set(Instant.parse("2026-03-25T02:59:59Z"));
+        OffsetDateTime dueAt = OffsetDateTime.parse("2026-03-24T09:00:00-03:00");
+        return new LoanListItem(UUID.randomUUID(), LoanStatus.ACTIVE, "Livro Teste", "T001", "Leitor Teste",
+                "12345", null, dueAt.minusDays(14), dueAt, null);
+    }
+
+    private void lendable(Reader reader) {
+        when(readerRepository.findByRegistrationNumber("12345")).thenReturn(Optional.of(reader));
+        when(bookCopyRepository.findByCopyCode("T001")).thenReturn(Optional.of(bookCopy(BookCopyStatus.AVAILABLE)));
+        when(bookCopyRepository.borrowIfAvailable(COPY_ID)).thenReturn(1);
+        when(loanRepository.save(any(Loan.class))).thenAnswer(invocation -> invocation.getArgument(0));
     }
 
     private Loan returned(OffsetDateTime dueAt, Reader reader) {

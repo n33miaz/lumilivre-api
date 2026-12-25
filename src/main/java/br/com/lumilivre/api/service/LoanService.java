@@ -87,7 +87,7 @@ public class LoanService {
         Reader reader = readerRepository.findByRegistrationNumber(request.getReaderRegistrationNumber())
                 .orElseThrow(() -> ResourceNotFoundException.ofKey("reader.not-found"));
 
-        OffsetDateTime now = OffsetDateTime.now();
+        OffsetDateTime now = OffsetDateTime.now(clock);
         LoanPolicy.validateReaderNotBlocked(reader.getPenaltyCode());
         if (reader.getPenaltyExpiresAt() != null && reader.getPenaltyExpiresAt().isBefore(now)) {
             reader.setPenaltyCode(null);
@@ -123,7 +123,7 @@ public class LoanService {
                 .bookCopy(bookCopy)
                 .borrowedAt(request.getBorrowedAt())
                 .dueAt(request.getDueAt())
-                .status(LoanStatus.ACTIVE)
+                .status(LoanPolicy.openStatus(request.getDueAt(), PenaltyPolicy.libraryDay(now)))
                 .build();
 
         Loan saved = loanRepository.save(loan);
@@ -173,7 +173,7 @@ public class LoanService {
             throw BusinessRuleException.ofKey("loan.already-completed");
         }
 
-        OffsetDateTime now = OffsetDateTime.now();
+        OffsetDateTime now = OffsetDateTime.now(clock);
         Reader reader = loan.getReader();
 
         long daysLate = PenaltyPolicy.daysLate(loan.getDueAt(), now);
@@ -266,7 +266,7 @@ public class LoanService {
     }
 
     public Page<LoanListItem> buscarEmprestimoParaListaAdminV2(Pageable pageable) {
-        return comStatusDeHoje(loanRepository.findLoanListItems(tratarOrdenacao(pageable)));
+        return comStatusDoDia(loanRepository.findLoanListItems(tratarOrdenacao(pageable)), today());
     }
 
     public Page<LoanListItem> buscarPorTexto(String texto, Pageable pageable) {
@@ -274,7 +274,7 @@ public class LoanService {
         if (texto == null || texto.isBlank()) {
             return buscarAvancadoV2(null, null, null, null, null, null, (OffsetDateTime) null, pageableOrdenado);
         }
-        return comStatusDeHoje(loanRepository.searchListItems(texto, pageableOrdenado));
+        return comStatusDoDia(loanRepository.searchListItems(texto, pageableOrdenado), today());
     }
 
     public List<Loan> listarEmprestimosLeitorV2(String matricula) {
@@ -291,7 +291,7 @@ public class LoanService {
     }
 
     public List<ActiveLoanItem> buscarAtivosEAtrasadosV2() {
-        return paraItensAtivos(loanRepository.findActiveAndOverdueItems());
+        return paraItensAtivos(loanRepository.findActiveAndOverdueItems(), today());
     }
 
     @Cacheable(value = DASHBOARD_OVERDUE_COUNT)
@@ -327,7 +327,8 @@ public class LoanService {
     }
 
     public List<ActiveLoanItem> buscarApenasAtrasadosV2() {
-        return paraItensAtivos(loanRepository.findOverdueItems(PenaltyPolicy.startOfLibraryDay(today())));
+        LocalDate today = today();
+        return paraItensAtivos(loanRepository.findOverdueItems(PenaltyPolicy.startOfLibraryDay(today)), today);
     }
 
     public Page<LoanListItem> buscarAvancadoV2(
@@ -366,7 +367,8 @@ public class LoanService {
 
         String statusString = (statusEmprestimo != null) ? statusEmprestimo.name() : null;
 
-        return comStatusDeHoje(loanRepository.searchAdvancedListItems(
+        LocalDate today = today();
+        return comStatusDoDia(loanRepository.searchAdvancedListItems(
                 statusString,
                 tomboFiltro,
                 livroNomeFiltro,
@@ -375,14 +377,15 @@ public class LoanService {
                 null,
                 dataDevolucaoInicio,
                 inicioDoDia(dataDevolucao, 1),
-                PenaltyPolicy.startOfLibraryDay(today()),
-                tratarOrdenacao(pageable)));
+                PenaltyPolicy.startOfLibraryDay(today),
+                tratarOrdenacao(pageable)), today);
     }
 
     public List<Loan> buscarTodos() {
         return loanRepository.findAll();
     }
 
+    /** Uma leitura por pedido: quem filtra pelo dia passa o mesmo dia para o status mostrado. */
     private LocalDate today() {
         return PenaltyPolicy.libraryDay(OffsetDateTime.now(clock));
     }
@@ -395,8 +398,7 @@ public class LoanService {
     }
 
     /** Entre a meia-noite e o marcador do dia o banco ainda diz ACTIVE; a lista segue o mesmo dia dos contadores. */
-    private Page<LoanListItem> comStatusDeHoje(Page<LoanListItem> page) {
-        LocalDate today = today();
+    private static Page<LoanListItem> comStatusDoDia(Page<LoanListItem> page, LocalDate today) {
         return page.map(item -> new LoanListItem(
                 item.id(),
                 LoanPolicy.currentStatus(item.status(), item.dueAt(), today),
@@ -411,8 +413,7 @@ public class LoanService {
     }
 
     /** As datas saem como dia da biblioteca; cortadas no banco, dependeriam do fuso da sessão. */
-    private List<ActiveLoanItem> paraItensAtivos(List<LoanListItem> items) {
-        LocalDate today = today();
+    private static List<ActiveLoanItem> paraItensAtivos(List<LoanListItem> items, LocalDate today) {
         return items.stream().map(item -> new ActiveLoanItem(
                 item.id(),
                 item.bookTitle(),

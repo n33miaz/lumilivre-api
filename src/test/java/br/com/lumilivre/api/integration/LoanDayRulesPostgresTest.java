@@ -183,6 +183,27 @@ class LoanDayRulesPostgresTest {
     }
 
     @ParameterizedTest
+    @CsvSource({
+            "2026-03-23T09:00:00-03:00, OVERDUE",
+            "2026-03-24T09:00:00-03:00, ACTIVE"
+    })
+    void aCreatedLoanHasTheSameStatusInTheAnswerAndEverywhere(String dueAt, LoanStatus expected) {
+        at(Instant.parse("2026-03-24T13:00:00Z"), "UTC");
+        OffsetDateTime due = OffsetDateTime.parse(dueAt);
+        Reader reader = readerWithoutCourse();
+        BookCopy copy = newCopy();
+
+        Loan created = loanService.cadastrar(LoanRequest.builder()
+                .readerRegistrationNumber(reader.getRegistrationNumber()).copyCode(copy.getCopyCode())
+                .borrowedAt(due.minusDays(14)).dueAt(due).build());
+
+        assertThat(created.getStatus()).isEqualTo(expected);
+        assertSeenEverywhereAs(expected);
+        assertThat(loanRepository.findForReport(null, null, expected, null, null, null, null))
+                .extracting(Loan::getId).containsExactly(created.getId());
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"2026-03-24T03:00:00Z", "2026-03-24T13:00:00Z", "2026-03-25T01:00:00Z",
             "2026-03-25T02:59:59Z", "2026-03-25T03:00:00Z"})
     void theNumberOfEachTabIsTheTotalOfItsList(Instant now) {
@@ -303,14 +324,18 @@ class LoanDayRulesPostgresTest {
     }
 
     private Loan newLoan(Reader reader, LoanStatus status, String dueAt) {
-        Book book = bookRepository.save(Book.builder().title("Livro Teste").publisher("Editora Teste")
-                .ageRating(AgeRating.values()[0]).build());
-        BookCopy copy = bookCopyRepository.save(BookCopy.builder()
-                .copyCode("T-" + shortId()).book(book).shelfLocation("A-01").build());
+        BookCopy copy = newCopy();
         OffsetDateTime due = OffsetDateTime.parse(dueAt);
         return loanRepository.save(Loan.builder().reader(reader).bookCopy(copy).status(status)
                 .borrowedAt(due.minusDays(14)).dueAt(due)
                 .returnedAt(status == LoanStatus.COMPLETED ? due : null).build());
+    }
+
+    private BookCopy newCopy() {
+        Book book = bookRepository.save(Book.builder().title("Livro Teste").publisher("Editora Teste")
+                .ageRating(AgeRating.values()[0]).build());
+        return bookCopyRepository.save(BookCopy.builder()
+                .copyCode("T-" + shortId()).book(book).shelfLocation("A-01").build());
     }
 
     private Reader readerWithoutCourse() {
