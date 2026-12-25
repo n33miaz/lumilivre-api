@@ -17,8 +17,6 @@ import br.com.lumilivre.api.dto.common.ErrorResponse;
 import br.com.lumilivre.api.enums.LoanStatus;
 import br.com.lumilivre.api.exception.custom.BusinessRuleException;
 import br.com.lumilivre.api.exception.custom.ResourceNotFoundException;
-import jakarta.validation.constraints.NotBlank;
-import lombok.Data;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -89,9 +87,6 @@ class GlobalExceptionHandlerI18nTest {
     void commonErrorTitlesResolvePerLocale(String tag, String expectedError) {
         Locale locale = Locale.forLanguageTag(tag);
         WebRequest req = webRequest("POST", "/readers");
-
-        ErrorResponse body = handler.handleResourceNotFound(
-            new ResourceNotFoundException("any"), locale, req).getBody();
 
         assertThat(handler.handleAccessDenied(
             new org.springframework.security.access.AccessDeniedException("x"), locale, req)

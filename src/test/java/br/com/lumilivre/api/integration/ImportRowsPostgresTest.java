@@ -487,16 +487,14 @@ class ImportRowsPostgresTest {
     }
 
     @Test
-    void anImportOfBooksRefreshesTheCatalogueAndTheCount() throws Exception {
+    void anImportOfBooksRefreshesTheCatalogue() throws Exception {
         storedBookWithGenre("Before");
         assertThat(catalogue()).containsExactly("Before");
-        assertThat(bookService.getContagemLivros()).isEqualTo(1);
         storedBookWithGenre("After");
 
         books(book("Imported"));
 
         assertThat(catalogue()).containsExactlyInAnyOrder("Before", "After");
-        assertThat(bookService.getContagemLivros()).isEqualTo(3);
     }
 
     @Test

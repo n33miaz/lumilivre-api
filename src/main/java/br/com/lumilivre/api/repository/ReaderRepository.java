@@ -38,25 +38,12 @@ public interface ReaderRepository extends JpaRepository<Reader, UUID> {
     @Query("SELECT a FROM Reader a WHERE a.registrationNumber = :registrationNumber")
     Optional<Reader> findByRegistrationNumberForUpdate(@Param("registrationNumber") String registrationNumber);
 
-    Optional<Reader> findByCpf(String cpf);
-
-    Optional<Reader> findByFullNameIgnoreCase(String fullName);
-
     // Contagens globais por penalidade para os cartões da tela de leitores. O
     // "sem penalidade" é derivado (total - demais), então não precisa de método
     // próprio e ainda cobre quem tem REGISTRO, que a tela não exibe como cartão.
     long countByPenaltyCode(PenaltyCode penaltyCode);
 
     long countByPenaltyCodeIn(List<PenaltyCode> penaltyCodes);
-
-    @Query("""
-            SELECT a FROM Reader a
-            WHERE LOWER(a.fullName) LIKE LOWER(CONCAT('%', :texto, '%'))
-               OR a.registrationNumber LIKE CONCAT('%', :texto, '%')
-               OR LOWER(a.email) LIKE LOWER(CONCAT('%', :texto, '%'))
-               OR a.phoneNumber LIKE CONCAT('%', :texto, '%')
-            """)
-    Page<Reader> buscarPorTexto(@Param("texto") String texto, Pageable pageable);
 
     @Query("""
             SELECT new br.com.lumilivre.api.dto.reader.ReaderListItem(

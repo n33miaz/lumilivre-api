@@ -26,13 +26,4 @@ public enum CoverType implements EnumStatus {
     public String getPtBrCode() {
         return ptBrCode;
     }
-
-    public static CoverType fromPtBrCode(String code) {
-        for (CoverType t : values()) {
-            if (t.ptBrCode.equalsIgnoreCase(code) || t.name().equalsIgnoreCase(code)) {
-                return t;
-            }
-        }
-        throw new IllegalArgumentException("Unknown CoverType: " + code);
-    }
 }

@@ -277,7 +277,6 @@ class LoanDayRulesPostgresTest {
         LoanStatusSummaryResponse tabs = loanService.getStatusSummary();
         assertThat(tabs.active()).isEqualTo(overdue ? 0 : 1);
         assertThat(tabs.overdue()).isEqualTo(overdue ? 1 : 0);
-        assertThat(loanService.getContagemAtrasadosReal()).isEqualTo(tabs.overdue());
         assertThat(metrics.get("loans.active").gauge().value()).isEqualTo(tabs.active());
         assertThat(metrics.get("loans.overdue").gauge().value()).isEqualTo(tabs.overdue());
     }

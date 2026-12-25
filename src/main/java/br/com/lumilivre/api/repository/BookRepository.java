@@ -19,7 +19,6 @@ import br.com.lumilivre.api.dto.book.BookCardResponse;
 import br.com.lumilivre.api.dto.book.BookGroupedResponse;
 import br.com.lumilivre.api.dto.book.BookListItemProjection;
 import br.com.lumilivre.api.enums.AgeRating;
-import br.com.lumilivre.api.enums.BookCopyStatus;
 import br.com.lumilivre.api.enums.CoverType;
 import br.com.lumilivre.api.model.Book;
 
@@ -33,23 +32,7 @@ public interface BookRepository extends JpaRepository<Book, UUID> {
 
     Optional<Book> findByIsbn(String isbn);
 
-    Optional<Book> findByTitleIgnoreCase(String title);
-
     boolean existsByIsbn(String isbn);
-
-    void deleteByIsbn(String isbn);
-
-    @Query("SELECT DISTINCT l FROM Book l LEFT JOIN FETCH l.genres LEFT JOIN FETCH l.deweyClassification")
-    List<Book> findAllCompleto();
-
-    @Query("""
-            SELECT l FROM Book l
-            WHERE LOWER(l.title) LIKE LOWER(CONCAT('%', :texto, '%'))
-               OR LOWER(l.author) LIKE LOWER(CONCAT('%', :texto, '%'))
-               OR LOWER(l.publisher) LIKE LOWER(CONCAT('%', :texto, '%'))
-               OR l.isbn LIKE CONCAT('%', :texto, '%')
-            """)
-    Page<Book> findIdsPorTexto(@Param("texto") String texto, Pageable pageable);
 
     /**
      * Filtro avancado da tela de livros.
@@ -165,15 +148,6 @@ public interface BookRepository extends JpaRepository<Book, UUID> {
             """)
     Page<BookGroupedResponse> findLivrosAgrupados(Pageable pageable, @Param("texto") String texto);
 
-    @Query(value = "SELECT l FROM Book l JOIN l.genres g WHERE LOWER(g.name) = LOWER(:nomeGenero)", countQuery = "SELECT count(l) FROM Book l JOIN l.genres g WHERE LOWER(g.name) = LOWER(:nomeGenero)")
-    Page<Book> findIdsByGeneroNomeIgnoreCase(@Param("nomeGenero") String nomeGenero, Pageable pageable);
-
-    @Query("SELECT DISTINCT l FROM Book l JOIN FETCH l.genres WHERE l IN :livros")
-    List<Book> findWithGeneros(@Param("livros") List<Book> livros);
-
-    @Query("SELECT l FROM Book l JOIN FETCH l.genres WHERE l.id = :id")
-    Optional<Book> findByIdWithGeneros(@Param("id") UUID id);
-
     @Query(value = """
             WITH RankedLivros AS (
                 SELECT
@@ -252,9 +226,6 @@ public interface BookRepository extends JpaRepository<Book, UUID> {
             WHERE l.id = :id
             """)
     Optional<Book> findByIdWithDetails(@Param("id") UUID id);
-
-    @Query("SELECT COUNT(e) FROM BookCopy e WHERE e.book.id = :bookId AND e.status = :status")
-    long countCopiesByStatus(@Param("bookId") UUID bookId, @Param("status") BookCopyStatus status);
 
     /**
      * Navegacao por genero do app.

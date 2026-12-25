@@ -64,9 +64,6 @@ class EmailPreviewGenerator {
                         messages.resolve("email.loan-created.body", PT,
                                 "Ada Lovelace", "Clean Code", "29/05/2026", "12/06/2026"),
                         PT));
-        write(dir, "07-loan-overdue-en",
-                service.buildNotificacaoEmprestimo("email.loan-overdue.subject", "email.loan-overdue.body",
-                        "Clean Code", EN));
         write(dir, "08-reservation-ready-pt",
                 service.buildGenerico(
                         messages.resolve("email.reservation-ready.subject", PT),

@@ -45,15 +45,6 @@ class BookCopyServiceTest {
     private ArgumentCaptor<BookCopy> bookCopyCaptor;
 
     @Test
-    void listReturnsAllCopiesFromRepository() {
-        BookCopy first = BookCopy.builder().copyCode("T001").build();
-        BookCopy second = BookCopy.builder().copyCode("T002").build();
-        when(bookCopyRepository.findAll()).thenReturn(List.of(first, second));
-
-        assertThat(service().buscarTodos()).containsExactly(first, second);
-    }
-
-    @Test
     void listByBookRejectsNullBookId() {
         assertThatExceptionOfType(BusinessRuleException.class)
                 .isThrownBy(() -> service().buscarExemplaresPorLivroId(null))

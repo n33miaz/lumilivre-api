@@ -23,13 +23,4 @@ public enum LoanStatus implements EnumStatus {
     public String getPtBrCode() {
         return ptBrCode;
     }
-
-    public static LoanStatus fromPtBrCode(String code) {
-        for (LoanStatus s : values()) {
-            if (s.ptBrCode.equalsIgnoreCase(code) || s.name().equalsIgnoreCase(code)) {
-                return s;
-            }
-        }
-        throw new IllegalArgumentException("Unknown LoanStatus: " + code);
-    }
 }

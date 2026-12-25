@@ -10,7 +10,6 @@ import java.util.List;
 public record BrasilApiResponse(
         String isbn,
         String title,
-        String subtitle,
         List<String> authors,
         String publisher,
         String synopsis,

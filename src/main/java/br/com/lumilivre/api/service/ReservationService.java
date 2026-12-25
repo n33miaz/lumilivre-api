@@ -1,7 +1,6 @@
 package br.com.lumilivre.api.service;
 
 import java.time.OffsetDateTime;
-import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;

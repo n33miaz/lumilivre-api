@@ -1,7 +1,6 @@
 package br.com.lumilivre.api.repository;
 
 import java.time.OffsetDateTime;
-import java.util.List;
 import java.util.Optional;
 
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -11,8 +10,6 @@ import br.com.lumilivre.api.model.OutboxEvent;
 import br.com.lumilivre.api.model.OutboxEvent.EventStatus;
 
 public interface OutboxEventRepository extends JpaRepository<OutboxEvent, Long> {
-
-    List<OutboxEvent> findTop50ByStatusOrderByCreatedAtAsc(EventStatus status);
 
     /**
      * Próximo evento pendente já vencido, travado até o fim da transação. Linha

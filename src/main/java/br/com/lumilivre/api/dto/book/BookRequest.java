@@ -31,7 +31,6 @@ public class BookRequest {
 
     private LocalDate publicationDate;
     private Integer pageCount;
-    private Integer chapterCount;
     private String deweyCode;
 
     @NotBlank

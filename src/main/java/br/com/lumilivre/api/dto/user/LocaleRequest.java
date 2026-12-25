@@ -2,7 +2,6 @@ package br.com.lumilivre.api.dto.user;
 
 import jakarta.validation.constraints.NotBlank;
 import lombok.AllArgsConstructor;
-import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
@@ -16,7 +15,6 @@ import lombok.NoArgsConstructor;
  * todo e-mail saia em portugues mesmo para quem usa o sistema em outro idioma.
  */
 @Data
-@Builder
 @NoArgsConstructor
 @AllArgsConstructor
 public class LocaleRequest {

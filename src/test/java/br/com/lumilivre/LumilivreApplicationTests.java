@@ -19,8 +19,6 @@ import org.springframework.boot.test.context.SpringBootTest;
         "supabase.bucket.capas=capas",
         "supabase.bucket.tccs=tcc",
         "supabase.bucket.avatars=avatars",
-        "supabase.storage.base-url-capas=https://example.supabase.co/storage/v1/object/capas/livros",
-        "supabase.storage.base-url-tccs=https://example.supabase.co/storage/v1/object/tcc",
         "app.cors.allowed-origins=http://localhost:5173"
 })
 class LumilivreApplicationTests {

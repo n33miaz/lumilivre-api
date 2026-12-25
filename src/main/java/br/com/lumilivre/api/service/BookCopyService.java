@@ -36,10 +36,6 @@ public class BookCopyService {
         this.loanRepository = loanRepository;
     }
 
-    public List<BookCopy> buscarTodos() {
-        return bookCopyRepository.findAll();
-    }
-
     public List<BookCopy> buscarExemplaresPorLivroId(UUID bookId) {
         if (bookId == null) {
             throw BusinessRuleException.ofKey("book.copy.book-id.required");

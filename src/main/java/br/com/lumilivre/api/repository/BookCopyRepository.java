@@ -52,19 +52,12 @@ public interface BookCopyRepository extends JpaRepository<BookCopy, UUID> {
 
     boolean existsByCopyCode(String copyCode);
 
-    List<BookCopy> findByBook_Id(UUID bookId);
-
-    @Query("SELECT e FROM BookCopy e WHERE e.book.isbn = :isbn")
-    List<BookCopy> findAllByBookIsbn(@Param("isbn") String isbn);
-
     @Query("SELECT e FROM BookCopy e JOIN FETCH e.book b LEFT JOIN FETCH b.genres WHERE b.id = :bookId")
     List<BookCopy> findAllByBookIdWithDetails(@Param("bookId") UUID bookId);
 
     long countByBook_Id(UUID bookId);
 
     void deleteAllByBook_Id(UUID bookId);
-
-    List<BookCopy> findAllByBook_Id(UUID bookId);
 
     @Query("SELECT COUNT(e) FROM BookCopy e WHERE e.book.id = :bookId AND e.status = :status")
     long countByBookIdAndStatus(@Param("bookId") UUID bookId, @Param("status") BookCopyStatus status);

@@ -8,7 +8,6 @@ import br.com.lumilivre.api.service.infra.email.EmailTemplate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.MimeMessageHelper;
@@ -53,10 +52,6 @@ public class EmailService {
 
     // ===================== INITIAL PASSWORD (USER) =====================
 
-    public void enviarSenhaInicial(String destino, String nome, String senha) {
-        enviarSenhaInicial(destino, nome, senha, LocaleContextHolder.getLocale());
-    }
-
     public void enviarSenhaInicial(String destino, String nome, String senha, Locale locale) {
         sendHtml(destino, buildSenhaInicial(destino, nome, senha, resolveLocale(locale)));
     }
@@ -81,10 +76,6 @@ public class EmailService {
     }
 
     // ===================== INITIAL PASSWORD (ADMIN/STAFF) =====================
-
-    public void enviarSenhaInicialAdmin(String destino, String tipoUsuario, String senha) {
-        enviarSenhaInicialAdmin(destino, tipoUsuario, senha, LocaleContextHolder.getLocale());
-    }
 
     public void enviarSenhaInicialAdmin(String destino, String tipoUsuario, String senha, Locale locale) {
         sendHtml(destino, buildSenhaInicialAdmin(destino, tipoUsuario, senha, resolveLocale(locale)));
@@ -111,10 +102,6 @@ public class EmailService {
 
     // ===================== GENERIC (OUTBOX) =====================
 
-    public void enviarEmail(String destino, String assunto, String mensagem) {
-        enviarEmail(destino, assunto, mensagem, LocaleContextHolder.getLocale());
-    }
-
     public void enviarEmail(String destino, String assunto, String mensagem, Locale locale) {
         sendHtml(destino, buildGenerico(assunto, mensagem, resolveLocale(locale)));
     }
@@ -128,10 +115,6 @@ public class EmailService {
     }
 
     // ===================== PASSWORD RESET =====================
-
-    public void enviarEmailResetSenha(String destino, String link) {
-        enviarEmailResetSenha(destino, link, DEFAULT_LOCALE);
-    }
 
     public void enviarEmailResetSenha(String destino, String link, Locale locale) {
         sendHtml(destino, buildResetSenha(link, resolveLocale(locale)));
@@ -155,25 +138,6 @@ public class EmailService {
                         + ";word-break:break-all;\">" + EmailTemplate.escape(link) + "</a></span>");
 
         return new RenderedEmail(subject, body, template.render(inner, body, loc));
-    }
-
-    // ===================== LOAN DUE-DATE NOTIFICATIONS =====================
-
-    public void enviarNotificacaoEmprestimo(String destino, String subjectKey, String bodyKey,
-            String bookTitle, Locale locale) {
-        sendHtml(destino, buildNotificacaoEmprestimo(subjectKey, bodyKey, bookTitle, resolveLocale(locale)));
-    }
-
-    RenderedEmail buildNotificacaoEmprestimo(String subjectKey, String bodyKey, String bookTitle, Locale loc) {
-        String subject = messages.resolve(subjectKey, loc);
-        String bodyText = messages.resolve(bodyKey, loc, bookTitle);
-        String cta = messages.resolve("email.shell.cta.portal", loc);
-
-        String inner = template.heading(subject)
-                + template.paragraph(EmailTemplate.escape(bodyText))
-                + template.button(cta, site);
-
-        return new RenderedEmail(subject, bodyText, template.render(inner, bodyText, loc));
     }
 
     // ============================ TRANSPORT ============================

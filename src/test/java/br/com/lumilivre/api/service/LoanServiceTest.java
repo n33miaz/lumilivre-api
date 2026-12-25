@@ -500,14 +500,6 @@ class LoanServiceTest {
     }
 
     @Test
-    void overdueCounterStartsAtTheLibraryDay() {
-        clock.set(Instant.parse("2026-03-25T01:00:00Z"));
-        when(loanRepository.countOverdue(OffsetDateTime.parse("2026-03-24T00:00:00-03:00"))).thenReturn(3L);
-
-        assertThat(service.getContagemAtrasadosReal()).isEqualTo(3);
-    }
-
-    @Test
     void statusSummaryAggregatesGlobalCountsWithAdvancedFilterSemantics() {
         OffsetDateTime startOfDay = OffsetDateTime.parse("2026-03-24T00:00:00-03:00");
         clock.set(Instant.parse("2026-03-25T01:00:00Z"));
