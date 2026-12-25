@@ -30,6 +30,7 @@ import org.springframework.context.MessageSource;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.UncategorizedSQLException;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.web.context.request.ServletWebRequest;
 import org.springframework.web.context.request.WebRequest;
@@ -260,6 +261,25 @@ class GlobalExceptionHandlerI18nTest {
             refusedBy("22001"), Locale.forLanguageTag("en-US"), webRequest("POST", "/api/readers"));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
+    }
+
+    @ParameterizedTest(name = "SQLSTATE {0} => {1}")
+    @CsvSource(value = {
+        "55P03, 409, CONCURRENT_CHANGE",
+        "57014, 500, NULL",
+        "NULL, 500, NULL"
+    }, nullValues = "NULL")
+    void onlyALockNotAvailableIsAConcurrentChange(String state, int status, String code) {
+        var ex = new UncategorizedSQLException("update", "update app_user set cpf = ?",
+            new SQLException("canceling statement on table \"app_user\"", state));
+
+        ResponseEntity<ErrorResponse> response = handler.handleConcurrentChange(
+            ex, Locale.forLanguageTag("en-US"), webRequest("PUT", "/api/loans/1"));
+
+        assertThat(response.getStatusCode().value()).isEqualTo(status);
+        assertThat(response.getBody().getStatus()).isEqualTo(status);
+        assertThat(response.getBody().getCode()).isEqualTo(code);
+        assertThat(response.getBody().getMessage()).doesNotContain("error.", "app_user");
     }
 
     private static DataIntegrityViolationException refusedBy(String sqlState) {
