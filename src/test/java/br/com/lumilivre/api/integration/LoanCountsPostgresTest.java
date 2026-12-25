@@ -158,7 +158,7 @@ class LoanCountsPostgresTest {
 
         Cost<Long> overdue = measure(loanService::getContagemAtrasadosReal);
 
-        assertThat(overdue.statements()).isEqualTo(2);
+        assertThat(overdue.statements()).isEqualTo(1);
         assertThat(overdue.entities()).isZero();
     }
 

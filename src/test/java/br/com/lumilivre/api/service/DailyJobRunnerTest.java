@@ -70,7 +70,7 @@ class DailyJobRunnerTest {
         InOrder order = inOrder(overdueMarker, reservations, reminders, readerRecords);
         order.verify(overdueMarker).marcarAtrasados(LocalDate.of(2026, 5, 10));
         order.verify(reservations).expirarReservasVencidas();
-        order.verify(reminders).enviarLembretes(LocalDate.of(2026, 5, 10));
+        order.verify(reminders).enviarLembretes(OffsetDateTime.parse("2026-05-10T21:00:00Z"));
         order.verify(readerRecords).removeExpiredLogs(OffsetDateTime.parse("2026-05-10T21:00:00Z"));
         order.verifyNoMoreInteractions();
         assertThat(rows).hasSize(4);
@@ -88,8 +88,8 @@ class DailyJobRunnerTest {
         verify(overdueMarker).marcarAtrasados(LocalDate.of(2026, 5, 10));
         verify(overdueMarker).marcarAtrasados(LocalDate.of(2026, 5, 11));
         verify(reservations, times(2)).expirarReservasVencidas();
-        verify(reminders).enviarLembretes(LocalDate.of(2026, 5, 10));
-        verify(reminders).enviarLembretes(LocalDate.of(2026, 5, 11));
+        verify(reminders).enviarLembretes(OffsetDateTime.parse("2026-05-11T02:59:59Z"));
+        verify(reminders).enviarLembretes(OffsetDateTime.parse("2026-05-11T03:00:00Z"));
     }
 
     @Test
@@ -103,7 +103,7 @@ class DailyJobRunnerTest {
 
         verify(overdueMarker, times(2)).marcarAtrasados(LocalDate.of(2026, 5, 10));
         verify(reservations).expirarReservasVencidas();
-        verify(reminders).enviarLembretes(LocalDate.of(2026, 5, 10));
+        verify(reminders).enviarLembretes(OffsetDateTime.parse("2026-05-10T21:00:00Z"));
     }
 
     @Test

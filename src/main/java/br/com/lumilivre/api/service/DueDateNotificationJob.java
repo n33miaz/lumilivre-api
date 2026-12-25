@@ -1,6 +1,7 @@
 package br.com.lumilivre.api.service;
 
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -16,6 +17,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import br.com.lumilivre.api.config.MessageResolver;
+import br.com.lumilivre.api.domain.policy.LoanPolicy;
 import br.com.lumilivre.api.domain.policy.PenaltyPolicy;
 import br.com.lumilivre.api.enums.LoanStatus;
 import br.com.lumilivre.api.model.Loan;
@@ -41,9 +43,14 @@ public class DueDateNotificationJob {
     private final OutboxPublisherService outboxPublisher;
     private final MessageResolver messages;
 
-    /** Uma mensagem por leitor, com uma linha por empréstimo e o mais urgente primeiro. */
+    /**
+     * Uma mensagem por leitor, com uma linha por empréstimo e o mais urgente primeiro.
+     * O texto e o evento usam o mesmo instante: se a meia-noite passa durante a
+     * execução, o lembrete continua sendo do dia de que ele fala.
+     */
     @Transactional
-    public void enviarLembretes(LocalDate today) {
+    public void enviarLembretes(OffsetDateTime startedAt) {
+        LocalDate today = PenaltyPolicy.libraryDay(startedAt);
         Map<UUID, List<Loan>> byReader = loanRepository
                 .findByStatusIn(List.of(LoanStatus.ACTIVE, LoanStatus.OVERDUE)).stream()
                 .filter(loan -> reminderKey(loan, today) != null)
@@ -51,11 +58,11 @@ public class DueDateNotificationJob {
                 .collect(Collectors.groupingBy(
                         loan -> loan.getReader().getId(), LinkedHashMap::new, Collectors.toList()));
 
-        byReader.values().forEach(loans -> publicarLembrete(loans, today));
+        byReader.values().forEach(loans -> publicarLembrete(loans, today, startedAt));
         log.info("DueDateNotificationJob: {} reader(s) with loans to be reminded of.", byReader.size());
     }
 
-    private void publicarLembrete(List<Loan> loans, LocalDate today) {
+    private void publicarLembrete(List<Loan> loans, LocalDate today, OffsetDateTime startedAt) {
         Reader reader = loans.get(0).getReader();
         Locale locale = resolveReaderLocale(reader);
         String subject = messages.resolve(reminderKey(loans.get(0), today) + ".subject", locale);
@@ -63,7 +70,7 @@ public class DueDateNotificationJob {
                 .map(loan -> messages.resolve(reminderKey(loan, today) + ".body", locale,
                         loan.getBookCopy().getBook().getTitle()))
                 .collect(Collectors.joining("\n"));
-        outboxPublisher.publishToReader(EventType.LOAN_REMINDER, reader, subject, body, locale);
+        outboxPublisher.publishToReader(EventType.LOAN_REMINDER, reader, subject, body, locale, startedAt);
     }
 
     /**
@@ -71,9 +78,10 @@ public class DueDateNotificationJob {
      * qualquer hora, e quem devolve no dia ainda não está atrasado.
      */
     private static String reminderKey(Loan loan, LocalDate today) {
-        long daysLeft = ChronoUnit.DAYS.between(today,
-                loan.getDueAt().atZoneSameInstant(PenaltyPolicy.LIBRARY_ZONE).toLocalDate());
-        return daysLeft < 0 ? "email.loan-overdue" : UPCOMING.get(daysLeft);
+        if (LoanPolicy.isOverdue(loan.getDueAt(), today)) {
+            return "email.loan-overdue";
+        }
+        return UPCOMING.get(ChronoUnit.DAYS.between(today, PenaltyPolicy.libraryDay(loan.getDueAt())));
     }
 
     private static Locale resolveReaderLocale(Reader reader) {

@@ -13,7 +13,6 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayOutputStream;
-import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Locale;
@@ -378,7 +377,7 @@ class BlankFieldsPostgresTest {
         readerService.cadastrar(reader("10002").email("grace@example.test").build());
         loan("10002", book("Second", null, null, "C2"), -5);
 
-        reminders.enviarLembretes(LocalDate.now());
+        reminders.enviarLembretes(OffsetDateTime.now());
 
         assertThat(recipients()).containsExactly("grace@example.test");
     }

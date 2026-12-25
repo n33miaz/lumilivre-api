@@ -15,6 +15,7 @@ import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -60,6 +61,7 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -665,18 +667,147 @@ class ReaderRecordsPostgresTest {
         assertThat(readerRepository.findById(reader.getId()).orElseThrow().getPhoneNumber()).isEqualTo(PHONE);
     }
 
-    /** A recusa já leu o pedido, e com ele o leitor, quando a anonimização termina. */
-    @Test
-    void aRequestRefusedAfterTheErasureLeavesNoMessage() {
+    /**
+     * A anonimização já segura o leitor e para antes de cancelar o pedido, que a equipe
+     * tenta responder: a resposta espera o leitor sem segurar o pedido.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aRequestAnsweredDuringTheErasureIsCancelled(boolean accept) {
+        jdbc.update("UPDATE reader SET penalty_code = NULL, penalty_expires_at = NULL");
         UUID pending = request(LoanRequestStatus.PENDING).getId();
 
-        transaction.executeWithoutResult(status -> {
-            assertThat(requestRepository.findById(pending).orElseThrow().getReader().getEmail()).isEqualTo(email);
-            assertThat(erasure().orTimeout(20, TimeUnit.SECONDS).join()).isEqualTo(204);
-            requestService.processarSolicitacao(pending, false);
+        List<CompletableFuture<Integer>> both = transaction.execute(status -> {
+            jdbc.execute("LOCK TABLE loan IN ACCESS EXCLUSIVE MODE");
+            CompletableFuture<Integer> erasure = erasure();
+            waitForALock(erasure);
+            CompletableFuture<Integer> answer = answer(pending, accept);
+            waitForLocks(2, answer);
+            return List.of(erasure, answer);
         });
 
+        assertThat(both.get(0).orTimeout(20, TimeUnit.SECONDS).join()).isEqualTo(204);
+        assertThat(both.get(1).orTimeout(20, TimeUnit.SECONDS).join()).isEqualTo(422);
+        assertThat(statusOf(pending)).isEqualTo(LoanRequestStatus.CANCELLED);
+        assertThat(loanRepository.count()).isZero();
+        assertThat(outboxBodies()).isEmpty();
         assertNothingPersonalIsLeft();
+    }
+
+    /** A resposta já segura o leitor e para antes de gravar a mensagem: a anonimização espera por ela. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anErasureDuringAnAnswerWaitsForIt(boolean accept) {
+        jdbc.update("UPDATE reader SET penalty_code = NULL, penalty_expires_at = NULL");
+        UUID pending = request(LoanRequestStatus.PENDING).getId();
+
+        List<CompletableFuture<Integer>> both = transaction.execute(status -> {
+            jdbc.execute("LOCK TABLE outbox_event IN ACCESS EXCLUSIVE MODE");
+            CompletableFuture<Integer> answer = answer(pending, accept);
+            waitForALock(answer);
+            CompletableFuture<Integer> erasure = erasure();
+            waitForLocks(2, erasure);
+            return List.of(answer, erasure);
+        });
+
+        assertThat(both.get(0).orTimeout(20, TimeUnit.SECONDS).join()).isEqualTo(200);
+        // O empréstimo aceito está aberto, e um leitor com empréstimo aberto não é apagado.
+        assertThat(both.get(1).orTimeout(20, TimeUnit.SECONDS).join()).isEqualTo(accept ? 400 : 204);
+        assertThat(statusOf(pending)).isEqualTo(accept ? LoanRequestStatus.ACCEPTED : LoanRequestStatus.REJECTED);
+        if (accept) {
+            assertNothingWasErased();
+        } else {
+            assertThat(outboxBodies()).isEmpty();
+            assertNothingPersonalIsLeft();
+        }
+    }
+
+    /** Dois balcões respondem o mesmo pedido: o segundo espera e encontra o pedido já respondido. */
+    @Test
+    void aRequestIsAnsweredOnlyOnce() {
+        UUID pending = request(LoanRequestStatus.PENDING).getId();
+
+        List<CompletableFuture<Integer>> both = transaction.execute(status -> {
+            jdbc.execute("LOCK TABLE outbox_event IN ACCESS EXCLUSIVE MODE");
+            CompletableFuture<Integer> first = answer(pending, false);
+            waitForALock(first);
+            CompletableFuture<Integer> second = answer(pending, false);
+            waitForLocks(2, second);
+            return List.of(first, second);
+        });
+
+        assertThat(both.get(0).orTimeout(20, TimeUnit.SECONDS).join()).isEqualTo(200);
+        assertThat(both.get(1).orTimeout(20, TimeUnit.SECONDS).join()).isEqualTo(422);
+        assertThat(outboxBodies()).hasSize(1);
+    }
+
+    /** O balcão segura o livro e pede o leitor da resposta, que espera o livro: o banco desfaz a resposta. */
+    @Test
+    void anAnswerEndedByADeadlockIsAConcurrentChange() throws Exception {
+        jdbc.update("UPDATE reader SET penalty_code = NULL, penalty_expires_at = NULL");
+        UUID pending = request(LoanRequestStatus.PENDING).getId();
+
+        CompletableFuture<MockHttpServletResponse> answer = transaction.execute(status -> {
+            // Quem espera há mais tempo confere primeiro, então a resposta é a desfeita.
+            jdbc.execute("SET LOCAL deadlock_timeout = '15s'");
+            reservationRepository.lockBook(copy.getBook().getId());
+            CompletableFuture<MockHttpServletResponse> running =
+                    CompletableFuture.supplyAsync(() -> answerResponse(pending, true));
+            waitForALock(running);
+            jdbc.queryForList("SELECT id FROM reader WHERE id = ? FOR UPDATE", reader.getId());
+            return running;
+        });
+
+        assertConcurrentChange(answer.get(20, TimeUnit.SECONDS), pending);
+        assertThat(answer(pending, true).get(20, TimeUnit.SECONDS)).isEqualTo(200);
+    }
+
+    /** O tempo de espera pela trava acaba na resposta a um pedido e na criação de outro, que a pedem de formas diferentes. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aWaitForTheReaderThatTakesTooLongIsAConcurrentChange(boolean creating) throws Exception {
+        jdbc.update("UPDATE reader SET penalty_code = NULL, penalty_expires_at = NULL");
+        UUID pending = request(LoanRequestStatus.PENDING).getId();
+        BookCopy another = newCopy();
+
+        MockHttpServletResponse response = transaction.execute(holder -> {
+            jdbc.queryForList("SELECT id FROM reader WHERE id = ? FOR UPDATE", reader.getId());
+            return CompletableFuture.supplyAsync(() -> transaction.execute(status -> {
+                jdbc.execute("SET LOCAL lock_timeout = '200ms'");
+                status.setRollbackOnly();
+                return creating
+                        ? responseTo(post("/api/loan-requests").param("readerRegistrationNumber", number)
+                                .param("copyCode", another.getCopyCode()))
+                        : answerResponse(pending, false);
+            })).orTimeout(20, TimeUnit.SECONDS).join();
+        });
+
+        assertConcurrentChange(response, pending);
+        assertThat(requestRepository.count()).isEqualTo(1);
+    }
+
+    private void assertConcurrentChange(MockHttpServletResponse response, UUID pending) throws Exception {
+        assertThat(response.getStatus()).isEqualTo(409);
+        assertThat(response.getContentAsString()).contains("CONCURRENT_CHANGE").doesNotContain("deadlock", "timeout");
+        assertThat(statusOf(pending)).isEqualTo(LoanRequestStatus.PENDING);
+        assertThat(loanRepository.count()).isZero();
+        assertThat(outboxBodies()).isEmpty();
+    }
+
+    /** Um empréstimo que ainda vai começar não pode terminar antes do próprio início. */
+    @Test
+    void aValueOutsideItsLimitsAnswers400WithoutDatabaseDetail() throws Exception {
+        UUID future = loan(LoanStatus.ACTIVE).getId();
+        jdbc.update("UPDATE loan SET borrowed_at = now() + interval '1 day', due_at = now() + interval '2 days'");
+
+        mockMvc.perform(put("/api/loans/" + future + "/close")
+                        .header("Authorization", bearer(librarian)).header("Accept-Language", "en-US"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_VALUE"))
+                .andExpect(content().string(not(containsString("ck_"))))
+                .andExpect(content().string(not(containsString("constraint"))));
+
+        assertThat(loanRepository.findById(future).orElseThrow().getStatus()).isEqualTo(LoanStatus.ACTIVE);
     }
 
     /** O lembrete já leu os empréstimos quando o livro volta e o leitor é apagado; o outro leitor recebe o dele. */
@@ -697,7 +828,7 @@ class ReaderRecordsPostgresTest {
         });
 
         transaction.executeWithoutResult(status ->
-                new DueDateNotificationJob(loanRepository, publisher, slow).enviarLembretes(LocalDate.now()));
+                new DueDateNotificationJob(loanRepository, publisher, slow).enviarLembretes(OffsetDateTime.now()));
 
         assertThat(jdbc.queryForList("SELECT recipient_email FROM outbox_event", String.class))
                 .containsExactly("grace@example.test");
@@ -1048,6 +1179,22 @@ class ReaderRecordsPostgresTest {
         });
     }
 
+    private CompletableFuture<Integer> answer(UUID request, boolean accept) {
+        return CompletableFuture.supplyAsync(() -> answerResponse(request, accept).getStatus());
+    }
+
+    private MockHttpServletResponse answerResponse(UUID request, boolean accept) {
+        return responseTo(post("/api/loan-requests/" + request + "/process").param("accept", String.valueOf(accept)));
+    }
+
+    private MockHttpServletResponse responseTo(MockHttpServletRequestBuilder request) {
+        try {
+            return mockMvc.perform(request.header("Authorization", bearer(librarian))).andReturn().getResponse();
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     private void waitForALock(CompletableFuture<?> running) {
         waitForLocks(1, running);
     }
@@ -1140,6 +1287,10 @@ class ReaderRecordsPostgresTest {
 
     private ReservationStatus statusOf(Reservation reservation) {
         return reservationRepository.findById(reservation.getId()).orElseThrow().getStatus();
+    }
+
+    private LoanRequestStatus statusOf(UUID request) {
+        return requestRepository.findById(request).orElseThrow().getStatus();
     }
 
     private Loan loan(LoanStatus status) {

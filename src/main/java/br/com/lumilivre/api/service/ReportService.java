@@ -1,6 +1,7 @@
 package br.com.lumilivre.api.service;
 
 import br.com.lumilivre.api.config.MessageResolver;
+import br.com.lumilivre.api.domain.policy.PenaltyPolicy;
 import br.com.lumilivre.api.model.*;
 import br.com.lumilivre.api.repository.ReaderRepository;
 import br.com.lumilivre.api.repository.CourseRepository;
@@ -29,9 +30,8 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
-import java.time.LocalTime;
-import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -113,9 +113,8 @@ public class ReportService {
             abrirDocumento(document, out, loc);
             secaoCabecalho(document, messages.resolve("report.loans.title", loc), inicio, fim, loc);
 
-            ZoneOffset offset = OffsetDateTime.now().getOffset();
-            OffsetDateTime inicioDT = (inicio != null) ? inicio.atStartOfDay().atOffset(offset) : null;
-            OffsetDateTime fimDT = (fim != null) ? fim.atTime(LocalTime.MAX).atOffset(offset) : null;
+            OffsetDateTime inicioDT = inicioDoDia(inicio);
+            OffsetDateTime fimDT = fimDoDia(fim);
 
             List<Loan> emprestimos = loanRepository.findForReport(
                     inicioDT, fimDT, status, prepararFiltroLike(matriculaLeitor),
@@ -194,9 +193,8 @@ public class ReportService {
             abrirDocumento(document, out, loc);
             secaoCabecalho(document, messages.resolve("report.readers.title", loc), dataInicio, dataFim, loc);
 
-            ZoneOffset offset = OffsetDateTime.now().getOffset();
-            OffsetDateTime inicio = (dataInicio != null) ? dataInicio.atStartOfDay().atOffset(offset) : null;
-            OffsetDateTime fim = (dataFim != null) ? dataFim.atTime(23, 59, 59).atOffset(offset) : null;
+            OffsetDateTime inicio = inicioDoDia(dataInicio);
+            OffsetDateTime fim = fimDoDia(dataFim);
 
             List<Reader> leitores = leitorRepository.findForReport(idModulo, idCurso, idTurno, penalidade, inicio, fim);
 
@@ -297,9 +295,8 @@ public class ReportService {
             abrirDocumento(document, out, loc);
             secaoCabecalho(document, messages.resolve("report.books.title", loc), dataInicio, dataFim, loc);
 
-            ZoneOffset offset = OffsetDateTime.now().getOffset();
-            OffsetDateTime inicio = (dataInicio != null) ? dataInicio.atStartOfDay().atOffset(offset) : null;
-            OffsetDateTime fim = (dataFim != null) ? dataFim.atTime(23, 59, 59).atOffset(offset) : null;
+            OffsetDateTime inicio = inicioDoDia(dataInicio);
+            OffsetDateTime fim = fimDoDia(dataFim);
 
             List<Book> livros = livroRepository.findForReport(
                     prepararFiltroLike(genero), prepararFiltroLike(autor), prepararFiltroLike(editora),
@@ -398,9 +395,8 @@ public class ReportService {
             abrirDocumento(document, out, loc);
             secaoCabecalho(document, messages.resolve("report.copies.title", loc), dataInicio, dataFim, loc);
 
-            ZoneOffset offset = OffsetDateTime.now().getOffset();
-            OffsetDateTime inicio = (dataInicio != null) ? dataInicio.atStartOfDay().atOffset(offset) : null;
-            OffsetDateTime fim = (dataFim != null) ? dataFim.atTime(23, 59, 59).atOffset(offset) : null;
+            OffsetDateTime inicio = inicioDoDia(dataInicio);
+            OffsetDateTime fim = fimDoDia(dataFim);
 
             List<BookCopy> exemplares = exemplarRepository.findForReport(
                     status, prepararFiltroLike(isbnOuTombo), inicio, fim);
@@ -445,6 +441,15 @@ public class ReportService {
 
     private static Map<UUID, Long> totalsById(List<IdCount> rows) {
         return rows.stream().collect(Collectors.toMap(IdCount::getId, IdCount::getTotal));
+    }
+
+    private static OffsetDateTime inicioDoDia(LocalDate dia) {
+        return dia == null ? null : PenaltyPolicy.startOfLibraryDay(dia);
+    }
+
+    /** As consultas dos relatórios incluem o fim, então ele é o último instante que o banco guarda no dia. */
+    private static OffsetDateTime fimDoDia(LocalDate dia) {
+        return dia == null ? null : PenaltyPolicy.startOfLibraryDay(dia.plusDays(1)).minus(1, ChronoUnit.MICROS);
     }
 
     private record Kpi(String label, String value) {

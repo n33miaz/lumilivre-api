@@ -21,8 +21,11 @@ import jakarta.validation.constraints.NotBlank;
 import lombok.Data;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.MessageSource;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
@@ -220,7 +223,8 @@ class GlobalExceptionHandlerI18nTest {
         "23503, zh, RECORD_IN_USE", "23503, hi, RECORD_IN_USE",
         "23001, en-US, RECORD_IN_USE",
         "23505, pt-BR, DATA_CONFLICT", "23505, en-US, DATA_CONFLICT", "23505, es, DATA_CONFLICT",
-        "23505, zh, DATA_CONFLICT", "23505, hi, DATA_CONFLICT"
+        "23505, zh, DATA_CONFLICT", "23505, hi, DATA_CONFLICT",
+        "23P01, en-US, DATA_CONFLICT", "23999, en-US, DATA_CONFLICT"
     })
     void refusedConstraintIsACodedConflictWithoutDatabaseDetail(String state, String tag, String code) {
         ResponseEntity<ErrorResponse> response = handler.handleRefusedConstraint(
@@ -230,6 +234,24 @@ class GlobalExceptionHandlerI18nTest {
         assertThat(response.getBody().getCode()).isEqualTo(code);
         assertThat(response.getBody().getError()).doesNotContain("error.");
         assertThat(response.getBody().getMessage()).doesNotContain("error.", "app_user", "fk_", "12345678901");
+    }
+
+    @ParameterizedTest(name = "SQLSTATE {0} em {1}")
+    @CsvSource({
+        "23502, pt-BR", "23502, en-US", "23502, es", "23502, zh", "23502, hi",
+        "23514, pt-BR", "23514, en-US", "23514, es", "23514, zh", "23514, hi"
+    })
+    @ExtendWith(OutputCaptureExtension.class)
+    void aRefusedValueIsACodedBadRequestWithoutDatabaseDetail(String state, String tag, CapturedOutput output) {
+        ResponseEntity<ErrorResponse> response = handler.handleRefusedConstraint(
+            refusedBy(state), Locale.forLanguageTag(tag), webRequest("POST", "/api/contents"));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody().getStatus()).isEqualTo(400);
+        assertThat(response.getBody().getCode()).isEqualTo("INVALID_VALUE");
+        assertThat(response.getBody().getError()).doesNotContain("error.");
+        assertThat(response.getBody().getMessage()).doesNotContain("error.", "app_user", "fk_", "12345678901");
+        assertThat(output).contains(state).doesNotContain("app_user", "fk_", "12345678901");
     }
 
     @Test

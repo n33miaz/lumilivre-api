@@ -11,6 +11,8 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.time.Instant;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -26,6 +28,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
@@ -51,6 +54,7 @@ import br.com.lumilivre.api.repository.BookCopyRepository;
 import br.com.lumilivre.api.repository.LoanRepository;
 import br.com.lumilivre.api.repository.ReservationRepository;
 import br.com.lumilivre.api.repository.ReaderRepository;
+import br.com.lumilivre.api.utils.MutableClock;
 
 @ExtendWith(MockitoExtension.class)
 class LoanServiceTest {
@@ -77,6 +81,9 @@ class LoanServiceTest {
 
     @Mock
     private MessageResolver messages;
+
+    @Spy
+    private MutableClock clock = new MutableClock(Instant.now());
 
     @InjectMocks
     private LoanService service;
@@ -412,10 +419,23 @@ class LoanServiceTest {
         verify(outboxPublisher).publishToReader(eq(EventType.REQUEST_ACCEPTED), argThat(to -> "leitor@lumilivre.test".equals(to.getEmail())), any(), any(), any());
     }
 
+    @Test
+    void renovarTellsTheReaderTheLibraryDayOfTheNewDueDate() {
+        // 22:00 de 24 de marco em Sao Paulo
+        Loan loan = loan(LoanStatus.ACTIVE, OffsetDateTime.parse("2026-03-25T01:00:00Z"));
+        clock.set(Instant.parse("2026-03-24T13:00:00Z"));
+        when(loanRepository.findById(loan.getId())).thenReturn(Optional.of(loan));
+        when(loanRepository.save(loan)).thenReturn(loan);
+
+        service.renovar(loan.getId());
+
+        verify(messages).resolve(eq("email.loan-renewed.body"), any(), eq("Livro Teste"), eq(LocalDate.of(2026, 4, 7)));
+    }
+
     @ParameterizedTest
     @EnumSource(value = LoanStatus.class, names = {"ACTIVE", "OVERDUE"})
     void renovarRejectsOverdueLoan(LoanStatus status) {
-        OffsetDateTime dueAt = OffsetDateTime.now().minusHours(1);
+        OffsetDateTime dueAt = OffsetDateTime.now().minusDays(1);
         Loan loan = loan(status, dueAt);
         when(loanRepository.findById(loan.getId())).thenReturn(Optional.of(loan));
 
@@ -478,20 +498,21 @@ class LoanServiceTest {
     }
 
     @Test
-    void overdueCountersCombineStoredOverdueAndActivePastDueLoans() {
-        when(loanRepository.countByStatusIn(List.of(LoanStatus.OVERDUE))).thenReturn(2L);
-        when(loanRepository.countByStatusAndDueAtBefore(eq(LoanStatus.ACTIVE), any())).thenReturn(1L);
+    void overdueCounterStartsAtTheLibraryDay() {
+        clock.set(Instant.parse("2026-03-25T01:00:00Z"));
+        when(loanRepository.countOverdue(OffsetDateTime.parse("2026-03-24T00:00:00-03:00"))).thenReturn(3L);
 
         assertThat(service.getContagemAtrasadosReal()).isEqualTo(3);
     }
 
     @Test
     void statusSummaryAggregatesGlobalCountsWithAdvancedFilterSemantics() {
-        // Atrasados = OVERDUE armazenados (5) + ACTIVE já vencidos (3), como no filtro.
-        when(loanRepository.countByStatusAndDueAtGreaterThanEqual(eq(LoanStatus.ACTIVE), any())).thenReturn(40L);
-        when(loanRepository.countByStatus(LoanStatus.OVERDUE)).thenReturn(5L);
-        when(loanRepository.countByStatusAndDueAtBefore(eq(LoanStatus.ACTIVE), any())).thenReturn(3L);
-        when(loanRepository.countByDueAtBetween(any(), any())).thenReturn(7L);
+        OffsetDateTime startOfDay = OffsetDateTime.parse("2026-03-24T00:00:00-03:00");
+        clock.set(Instant.parse("2026-03-25T01:00:00Z"));
+        when(loanRepository.countByStatusAndDueAtGreaterThanEqual(LoanStatus.ACTIVE, startOfDay)).thenReturn(40L);
+        when(loanRepository.countOverdue(startOfDay)).thenReturn(8L);
+        when(loanRepository.countByDueAtGreaterThanEqualAndDueAtBefore(startOfDay, startOfDay.plusDays(1)))
+                .thenReturn(7L);
         when(loanRepository.countByStatus(LoanStatus.COMPLETED)).thenReturn(112L);
         when(loanRepository.count()).thenReturn(164L);
 

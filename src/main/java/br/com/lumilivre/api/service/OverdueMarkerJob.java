@@ -1,7 +1,6 @@
 package br.com.lumilivre.api.service;
 
 import java.time.LocalDate;
-import java.time.OffsetDateTime;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -23,9 +22,7 @@ public class OverdueMarkerJob {
     /** O que vence hoje, no fuso da biblioteca, so atrasa quando o dia acaba. */
     @Transactional
     public void marcarAtrasados(LocalDate today) {
-        OffsetDateTime startOfToday = today.atStartOfDay(PenaltyPolicy.LIBRARY_ZONE).toOffsetDateTime();
-
-        int marked = loanRepository.markOverdueDueBefore(startOfToday);
+        int marked = loanRepository.markOverdueDueBefore(PenaltyPolicy.startOfLibraryDay(today));
 
         if (marked == 0) {
             log.info("OverdueMarkerJob: no loans to mark as overdue.");
