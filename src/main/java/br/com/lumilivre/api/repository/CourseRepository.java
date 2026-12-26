@@ -1,7 +1,6 @@
 package br.com.lumilivre.api.repository;
 
 import java.util.List;
-import java.util.Optional;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -17,18 +16,6 @@ import br.com.lumilivre.api.model.Course;
 
 @Repository
 public interface CourseRepository extends JpaRepository<Course, Integer> {
-
-    boolean existsByNameIgnoreCase(String name);
-
-    boolean existsByNameIgnoreCaseAndIdNot(String name, Integer id);
-
-    Optional<Course> findByNameIgnoreCase(String name);
-
-    @Query("""
-            SELECT c FROM Course c
-            WHERE c.name ILIKE :texto
-            """)
-    Page<Course> buscarPorTexto(@Param("texto") String texto, Pageable pageable);
 
     @Query("""
             SELECT new br.com.lumilivre.api.dto.course.CourseStatisticsResponse(

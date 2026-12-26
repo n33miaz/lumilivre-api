@@ -146,23 +146,6 @@ class LoanCountsPostgresTest {
     }
 
     @Test
-    void overdueCountAddsTheMarkedAndThePastDueLoans() {
-        overdueScenario();
-
-        assertThat(loanService.getContagemAtrasadosReal()).isEqualTo(4);
-    }
-
-    @Test
-    void overdueCountLoadsNoLoan() throws Exception {
-        overdueScenario();
-
-        Cost<Long> overdue = measure(loanService::getContagemAtrasadosReal);
-
-        assertThat(overdue.statements()).isEqualTo(1);
-        assertThat(overdue.entities()).isZero();
-    }
-
-    @Test
     void readerReportCountsTheLoansOfEveryStatus() throws Exception {
         Reader several = newReader();
         openLoan(several, LoanStatus.ACTIVE, NOW.plusDays(4));
@@ -264,16 +247,6 @@ class LoanCountsPostgresTest {
 
     private String request(Reader reader, Book book) {
         return loanRequestService.solicitarEmprestimoPorLivro(reader.getRegistrationNumber(), book.getId());
-    }
-
-    private void overdueScenario() {
-        Reader reader = newReader();
-        openLoan(reader, LoanStatus.OVERDUE, NOW.minusDays(5));
-        openLoan(reader, LoanStatus.ACTIVE, NOW.minusDays(1));
-        openLoan(reader, LoanStatus.ACTIVE, NOW.minusDays(2));
-        openLoan(reader, LoanStatus.ACTIVE, NOW.minusDays(3));
-        openLoan(reader, LoanStatus.ACTIVE, NOW.plusDays(1));
-        completedLoan(reader, newBook(), Duration.ofDays(30));
     }
 
     private String readerReport() throws Exception {

@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.time.OffsetDateTime;
+import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.UUID;
 
@@ -147,7 +148,7 @@ class RelationQueriesPostgresTest {
 
         assertThat(jdbc.queryForObject("SELECT count(*) FROM outbox_event", Integer.class)).isEqualTo(rows);
         assertThat(statistics.getPrepareStatementCount() - statistics.getEntityInsertCount())
-                .as("leituras do job com %d linhas", rows).isEqualTo(1);
+                .as("Hibernate reads with %d rows", rows).isEqualTo(1);
     }
 
     /** As respostas de escrita saem depois da transacao: o que elas mostram tem de vir carregado. */
@@ -162,8 +163,11 @@ class RelationQueriesPostgresTest {
                 {"readerRegistrationNumber": "R2", "copyCode": "%s", "borrowedAt": "%s", "dueAt": "%s"}
                 """;
         OffsetDateTime now = OffsetDateTime.now().truncatedTo(ChronoUnit.SECONDS);
+        // O toString omite os segundos no segundo zero, e a API recusaria a data.
+        String borrowedAt = DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(now);
+        String dueAt = DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(now.plusDays(5));
 
-        staff(put("/api/loans/" + loan), dates.formatted("L2", now, now.plusDays(5)))
+        staff(put("/api/loans/" + loan), dates.formatted("L2", borrowedAt, dueAt))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.bookTitle").value("Livro 2"))
                 .andExpect(jsonPath("$.readerName").value("Leitor 2"))
@@ -172,7 +176,7 @@ class RelationQueriesPostgresTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.bookTitle").value("Livro 2"))
                 .andExpect(jsonPath("$.courseName").value("Curso 2"));
-        staff(post("/api/loans"), dates.formatted("L2", now, now.plusDays(5)))
+        staff(post("/api/loans"), dates.formatted("L2", borrowedAt, dueAt))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.bookTitle").value("Livro 2"))
                 .andExpect(jsonPath("$.courseName").value("Curso 2"));

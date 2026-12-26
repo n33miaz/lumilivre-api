@@ -25,13 +25,4 @@ public enum AgeRating implements EnumStatus {
     public String getPtBrCode() {
         return ptBrCode;
     }
-
-    public static AgeRating fromPtBrCode(String code) {
-        for (AgeRating r : values()) {
-            if (r.ptBrCode.equalsIgnoreCase(code) || r.name().equalsIgnoreCase(code)) {
-                return r;
-            }
-        }
-        throw new IllegalArgumentException("Unknown AgeRating: " + code);
-    }
 }

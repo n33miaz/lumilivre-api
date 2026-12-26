@@ -14,7 +14,6 @@ public record VolumeInfo(
         String description,
         Integer pageCount,
         Double averageRating,
-        Integer ratingsCount,
         List<String> categories,
         ImageLinks imageLinks) {
 }

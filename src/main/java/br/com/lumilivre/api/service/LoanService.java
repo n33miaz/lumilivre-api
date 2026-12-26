@@ -1,7 +1,6 @@
 package br.com.lumilivre.api.service;
 
 import static br.com.lumilivre.api.config.CacheNames.DASHBOARD_ACTIVE_OVERDUE_COUNT;
-import static br.com.lumilivre.api.config.CacheNames.DASHBOARD_OVERDUE_COUNT;
 import static br.com.lumilivre.api.config.CacheNames.DASHBOARD_OVERDUE_LIST;
 import static br.com.lumilivre.api.config.CacheNames.DASHBOARD_STATS;
 
@@ -78,7 +77,6 @@ public class LoanService {
     @CacheEvict(value = {
             DASHBOARD_STATS,
             DASHBOARD_ACTIVE_OVERDUE_COUNT,
-            DASHBOARD_OVERDUE_COUNT,
             DASHBOARD_OVERDUE_LIST
     }, allEntries = true)
     public Loan cadastrar(LoanRequest request) {
@@ -137,7 +135,6 @@ public class LoanService {
     @CacheEvict(value = {
             DASHBOARD_STATS,
             DASHBOARD_ACTIVE_OVERDUE_COUNT,
-            DASHBOARD_OVERDUE_COUNT,
             DASHBOARD_OVERDUE_LIST
     }, allEntries = true)
     public Loan atualizar(UUID id, LoanRequest request) {
@@ -162,7 +159,6 @@ public class LoanService {
     @CacheEvict(value = {
             DASHBOARD_STATS,
             DASHBOARD_ACTIVE_OVERDUE_COUNT,
-            DASHBOARD_OVERDUE_COUNT,
             DASHBOARD_OVERDUE_LIST
     }, allEntries = true)
     public Loan concluirEmprestimo(UUID id) {
@@ -206,7 +202,6 @@ public class LoanService {
     @CacheEvict(value = {
             DASHBOARD_STATS,
             DASHBOARD_ACTIVE_OVERDUE_COUNT,
-            DASHBOARD_OVERDUE_COUNT,
             DASHBOARD_OVERDUE_LIST
     }, allEntries = true)
     public void excluir(UUID id) {
@@ -225,7 +220,6 @@ public class LoanService {
     @CacheEvict(value = {
             DASHBOARD_STATS,
             DASHBOARD_ACTIVE_OVERDUE_COUNT,
-            DASHBOARD_OVERDUE_COUNT,
             DASHBOARD_OVERDUE_LIST
     }, allEntries = true)
     public Loan renovar(UUID id) {
@@ -292,11 +286,6 @@ public class LoanService {
 
     public List<ActiveLoanItem> buscarAtivosEAtrasadosV2() {
         return paraItensAtivos(loanRepository.findActiveAndOverdueItems(), today());
-    }
-
-    @Cacheable(value = DASHBOARD_OVERDUE_COUNT)
-    public long getContagemAtrasadosReal() {
-        return loanRepository.countOverdue(PenaltyPolicy.startOfLibraryDay(today()));
     }
 
     @Cacheable(value = DASHBOARD_ACTIVE_OVERDUE_COUNT)
@@ -379,10 +368,6 @@ public class LoanService {
                 inicioDoDia(dataDevolucao, 1),
                 PenaltyPolicy.startOfLibraryDay(today),
                 tratarOrdenacao(pageable)), today);
-    }
-
-    public List<Loan> buscarTodos() {
-        return loanRepository.findAll();
     }
 
     /** Uma leitura por pedido: quem filtra pelo dia passa o mesmo dia para o status mostrado. */

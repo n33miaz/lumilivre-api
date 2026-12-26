@@ -14,9 +14,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Transactional;
 
-import br.com.lumilivre.api.enums.Role;
 import br.com.lumilivre.api.model.AppUser;
-import br.com.lumilivre.api.model.Reader;
 import jakarta.persistence.LockModeType;
 
 // A busca avancada da aba Usuarios usa Specification (montada no AppUserService).
@@ -32,11 +30,7 @@ public interface AppUserRepository extends JpaRepository<AppUser, UUID>, JpaSpec
     @Query("SELECT u.email FROM AppUser u")
     List<String> findAllEmails();
 
-    boolean existsByReader(Reader reader);
-
     Optional<AppUser> findByEmail(String email);
-
-    List<AppUser> findByRole(Role role);
 
     Optional<AppUser> findByEmailOrReader_RegistrationNumber(String email, String registrationNumber);
 

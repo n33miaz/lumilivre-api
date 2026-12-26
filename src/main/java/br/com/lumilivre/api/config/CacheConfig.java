@@ -1,11 +1,9 @@
 package br.com.lumilivre.api.config;
 
-import static br.com.lumilivre.api.config.CacheNames.BOOK_COUNT;
 import static br.com.lumilivre.api.config.CacheNames.BOOK_DETAIL;
 import static br.com.lumilivre.api.config.CacheNames.DASHBOARD_ACTIVE_OVERDUE_COUNT;
 import static br.com.lumilivre.api.config.CacheNames.DASHBOARD_LOANS_BY_MONTH;
 import static br.com.lumilivre.api.config.CacheNames.DASHBOARD_LOAN_REQUESTS;
-import static br.com.lumilivre.api.config.CacheNames.DASHBOARD_OVERDUE_COUNT;
 import static br.com.lumilivre.api.config.CacheNames.DASHBOARD_OVERDUE_LIST;
 import static br.com.lumilivre.api.config.CacheNames.DASHBOARD_STATS;
 import static br.com.lumilivre.api.config.CacheNames.DASHBOARD_TOP_BOOKS;
@@ -51,7 +49,6 @@ public class CacheConfig implements CachingConfigurer {
             DASHBOARD_ACTIVE_OVERDUE_COUNT, Duration.ofMinutes(5),
             DASHBOARD_TOP_BOOKS, Duration.ofMinutes(5),
             DASHBOARD_LOANS_BY_MONTH, Duration.ofMinutes(5),
-            DASHBOARD_OVERDUE_COUNT, Duration.ofMinutes(5),
             DASHBOARD_OVERDUE_LIST, Duration.ofMinutes(5),
             DASHBOARD_LOAN_REQUESTS, Duration.ofMinutes(3),
             MOBILE_CATALOG, Duration.ofHours(1),
@@ -94,10 +91,8 @@ public class CacheConfig implements CachingConfigurer {
                 DASHBOARD_ACTIVE_OVERDUE_COUNT,
                 DASHBOARD_TOP_BOOKS,
                 DASHBOARD_LOANS_BY_MONTH,
-                DASHBOARD_OVERDUE_COUNT,
                 DASHBOARD_OVERDUE_LIST,
                 DASHBOARD_LOAN_REQUESTS,
-                BOOK_COUNT,
                 READER_COUNT,
                 "cdds",
                 "generos-dto",

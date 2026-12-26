@@ -32,25 +32,11 @@ public enum PenaltyCode implements EnumStatus {
         return severity;
     }
 
-    public static PenaltyCode fromPtBrCode(String code) {
-        for (PenaltyCode p : values()) {
-            if (p.ptBrCode.equalsIgnoreCase(code) || p.name().equalsIgnoreCase(code)) {
-                return p;
-            }
-        }
-        throw new IllegalArgumentException("Unknown PenaltyCode: " + code);
-    }
-
     public static PenaltyCode fromDaysLate(long daysLate) {
         if (daysLate <= 1)  return RECORD;
         if (daysLate <= 5)  return WARNING;
         if (daysLate <= 7)  return SUSPENSION;
         if (daysLate <= 90) return BLOCK;
         return BAN;
-    }
-
-    public boolean isMoreSevereThan(PenaltyCode other) {
-        if (other == null) return true;
-        return this.severity > other.severity;
     }
 }

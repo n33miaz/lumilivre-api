@@ -1,6 +1,5 @@
 package br.com.lumilivre.api.service;
 
-import static br.com.lumilivre.api.config.CacheNames.BOOK_COUNT;
 import static br.com.lumilivre.api.config.CacheNames.BOOK_DETAIL;
 import static br.com.lumilivre.api.config.CacheNames.MOBILE_CATALOG;
 import static br.com.lumilivre.api.utils.TextUtils.blankToNull;
@@ -114,7 +113,7 @@ public class BookService {
     /** Os caches que mostram livros: a edição, a remoção e a importação limpam a mesma lista. */
     @Target(ElementType.METHOD)
     @Retention(RetentionPolicy.RUNTIME)
-    @CacheEvict(cacheNames = {MOBILE_CATALOG, BOOK_DETAIL, BOOK_COUNT}, allEntries = true)
+    @CacheEvict(cacheNames = {MOBILE_CATALOG, BOOK_DETAIL}, allEntries = true)
     private @interface EvictBookCaches {
     }
 
@@ -282,11 +281,6 @@ public class BookService {
                 LISTA_ADMIN_SORT.sanitizeWithTotalOrder(pageable, "title", "copyCode"));
     }
 
-    @Cacheable(value = BOOK_COUNT)
-    public long getContagemLivros() {
-        return bookRepository.count();
-    }
-
     @Transactional
     @Caching(evict = {
             @CacheEvict(value = MOBILE_CATALOG, allEntries = true),
@@ -313,8 +307,7 @@ public class BookService {
     @Auditable(action = "BOOK_CREATED", targetParam = "#result.id")
     @Transactional
     @Caching(evict = {
-            @CacheEvict(value = MOBILE_CATALOG, allEntries = true),
-            @CacheEvict(value = BOOK_COUNT, allEntries = true)
+            @CacheEvict(value = MOBILE_CATALOG, allEntries = true)
     })
     public Book cadastrar(BookRequest request, MultipartFile file) {
         // Como será gravado, para que a consulta ache o mesmo ISBN do índice único.

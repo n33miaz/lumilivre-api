@@ -1,8 +1,6 @@
 package br.com.lumilivre.api.service.infra;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatCode;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -14,7 +12,6 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.context.support.ReloadableResourceBundleMessageSource;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -158,15 +155,6 @@ class EmailServiceTest {
         assertThat(html).doesNotContain("<img src=x").contains("&lt;img src=x");
     }
 
-    @Test
-    void aNotificacaoDeEmprestimoNomeiaOLivro() {
-        RenderedEmail email = service.buildNotificacaoEmprestimo(
-                "email.loan-overdue.subject", "email.loan-overdue.body", "Clean Code", EN);
-
-        assertThat(email.html()).contains("Clean Code");
-        assertThat(email.subject()).isNotEqualTo("email.loan-overdue.subject");
-    }
-
     // ---- locale efetivo ------------------------------------------------------
 
     /**
@@ -179,20 +167,6 @@ class EmailServiceTest {
         service.enviarEmailResetSenha("ada@escola.edu.br", LINK, null);
 
         assertThat(capturada().getSubject()).isEqualTo("Redefinição de Senha - LumiLivre");
-    }
-
-    @Test
-    void oLocaleDoContextoValeQuandoOChamadorNaoInforma() throws Exception {
-        // Logotipo externo deixa a mensagem em text/html puro, o que torna o
-        // corpo legível sem desmontar o multipart.
-        branding.setLogoUrl("https://cdn.lumilivre.com.br/logo.png");
-        LocaleContextHolder.setLocale(EN);
-        try {
-            service.enviarEmail("ada@escola.edu.br", "Assunto", "Corpo");
-            assertThat(capturada().getContent().toString()).contains("Go to the portal");
-        } finally {
-            LocaleContextHolder.resetLocaleContext();
-        }
     }
 
     // ---- transporte ----------------------------------------------------------
@@ -221,18 +195,6 @@ class EmailServiceTest {
         branding.setLogoUrl("https://cdn.lumilivre.com.br/logo.png");
 
         assertThat(enviarECapturar().getDataHandler().getContentType()).startsWith("text/html");
-    }
-
-    @Test
-    void oEnvioAcontecePelaSobrecargaSemLocaleTambem() {
-        assertThatCode(() -> service.enviarSenhaInicial("ada@escola.edu.br", "Ada", "Lm7$kP2aZ9"))
-                .doesNotThrowAnyException();
-        assertThatCode(() -> service.enviarSenhaInicialAdmin("equipe@escola.edu.br", "Bibliotecário", "x"))
-                .doesNotThrowAnyException();
-        assertThatCode(() -> service.enviarEmailResetSenha("ada@escola.edu.br", LINK))
-                .doesNotThrowAnyException();
-
-        verify(mailSender, org.mockito.Mockito.times(3)).send(any(MimeMessage.class));
     }
 
     // ---- helpers -------------------------------------------------------------

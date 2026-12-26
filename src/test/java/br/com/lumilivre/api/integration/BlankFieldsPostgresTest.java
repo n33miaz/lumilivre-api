@@ -624,17 +624,6 @@ class BlankFieldsPostgresTest {
         assertThat(bookService.findById(id)).isEmpty();
     }
 
-    @Test
-    void theBookCountFollowsADeletion() {
-        UUID id = book("First", null, null, "C1");
-        book("Second", null, null, "C2");
-        long before = bookService.getContagemLivros();
-
-        bookService.excluirLivroComExemplares(id);
-
-        assertThat(bookService.getContagemLivros()).isEqualTo(before - 1);
-    }
-
     // ---- apoio ------------------------------------------------------------------------
 
     private static ReaderRequest.ReaderRequestBuilder reader(String number) {

@@ -24,18 +24,6 @@ public class BookMapper {
 
     private final EnumLabelResolver enumLabels;
 
-    /**
-     * Ficha sem contagem de exemplares — os campos de disponibilidade saem
-     * nulos, e nulo aqui significa "a API nao informou", nunca "zero
-     * exemplares". A distincao importa: quando o campo simplesmente nao existia,
-     * o app lia ausencia como zero e desabilitava o pedido de emprestimo em todo
-     * livro. Use {@link #toResponse(Book, Locale, BookCopyCounts)} sempre que a
-     * contagem estiver disponivel.
-     */
-    public BookResponse toResponse(Book b, Locale locale) {
-        return toResponse(b, locale, null);
-    }
-
     public BookResponse toResponse(Book b, Locale locale, BookCopyCounts counts) {
         LocalizedEnum ageRating = b.getAgeRating() != null
                 ? LocalizedEnum.of(b.getAgeRating(), enumLabels.resolve(b.getAgeRating(), locale))

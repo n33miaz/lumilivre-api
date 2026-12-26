@@ -22,7 +22,6 @@ import br.com.lumilivre.api.enums.LibraryType;
 import br.com.lumilivre.api.enums.PenaltyCode;
 import br.com.lumilivre.api.enums.Role;
 import br.com.lumilivre.api.exception.custom.BusinessRuleException;
-import br.com.lumilivre.api.exception.custom.ResourceNotFoundException;
 import br.com.lumilivre.api.model.AcademicModule;
 import br.com.lumilivre.api.model.AppUser;
 import br.com.lumilivre.api.model.Course;
